@@ -22,7 +22,8 @@
   
   <!-- Chart.js para indicadores visuais (CDN) -->
   <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
-  <link rel="stylesheet" href="styles.css">
+  <!-- Cache-busting: timestamp garante que o navegador carrega a versão mais recente -->
+  <link rel="stylesheet" href="styles.css?v=20261124-200">
 </head>
 <body>
   <div class="app-layout">
@@ -107,6 +108,12 @@
           <button class="btn btn-secondary" id="btnPrintReport">🖨️ Imprimir Espelho</button>
         </div>
       </header>
+
+      <!-- Banner de Versão do Sistema -->
+      <div class="version-banner" id="versionBanner">
+        <span>🆕 <strong>PontoFácil v2.0</strong> — Ponto Flexível com Saídas Pontuais, Ajustes de Batidas e Painel de Configurações</span>
+        <button class="btn btn-sm" style="background:rgba(255,255,255,0.2); color:#fff;" onclick="document.getElementById('versionBanner').style.display='none'">✕</button>
+      </div>
 
       <!-- Banner Mobile de Instalação -->
       <div class="mobile-install-banner" id="mobileInstallBanner" style="display: none;">
@@ -697,6 +704,6 @@
     </div>
   </div>
 
-  <script src="app.js"></script>
+  <script src="app.js?v=20261124-200"></script>
 </body>
 </html>

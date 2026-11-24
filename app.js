@@ -5,6 +5,9 @@
  * ==============================================================================
  */
 
+const APP_VERSION = 'v2.0 - Ponto Flexível';
+console.log('%c✅ PontoFácil ' + APP_VERSION + ' carregado!', 'color: #2563eb; font-size: 14px; font-weight: bold;');
+
 // Chaves de armazenamento no localStorage
 const STORAGE_USERS = 'ponto_users';
 const STORAGE_PUNCHES = 'ponto_records';
@@ -1380,6 +1383,10 @@ function switchTab(tabId) {
 }
 
 document.addEventListener('DOMContentLoaded', () => {
+  // Exibe versão no rodapé da sidebar
+  const sysTag = document.querySelector('.system-tag');
+  if (sysTag) sysTag.innerHTML = `<strong>${APP_VERSION}</strong><br>PWA • Funciona Offline`;
+
   initDefaultData();
   registerServiceWorker();
   initGeolocation();

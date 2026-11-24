@@ -1,5 +1,5 @@
 // Service Worker para funcionamento offline e atualização imediata do PWA
-const CACHE_NAME = 'pontofacil-v3';
+const CACHE_NAME = 'pontofacil-v4';
 const ASSETS_TO_CACHE = [
   './',
   './index.html',
