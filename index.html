@@ -23,10 +23,36 @@
   <!-- Chart.js para indicadores visuais (CDN) -->
   <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
   <!-- Cache-busting: timestamp garante que o navegador carrega a versão mais recente -->
-  <link rel="stylesheet" href="styles.css?v=20261124-200">
+  <link rel="stylesheet" href="styles.css?v=20261127-300">
 </head>
 <body>
-  <div class="app-layout">
+  <!-- TELA DE LOGIN COM PIN DE ACESSO -->
+  <div class="login-overlay" id="loginOverlay">
+    <div class="login-card">
+      <div class="login-header">
+        <img src="icon.svg" alt="PontoFácil" class="login-logo">
+        <h2>PontoFácil</h2>
+        <p class="text-muted">Acesse com seu usuário e PIN pessoal</p>
+      </div>
+      <form id="loginForm" class="app-form">
+        <div class="form-group">
+          <label for="loginUserSelect">Selecione seu Usuário / E-mail:</label>
+          <select id="loginUserSelect" class="input-control" required></select>
+        </div>
+        <div class="form-group">
+          <label for="loginPin">PIN de Acesso (4 dígitos):</label>
+          <input type="password" id="loginPin" class="input-control" maxlength="6" inputmode="numeric" placeholder="••••" required>
+        </div>
+        <div id="loginErrorMsg" class="login-error" style="display: none;">PIN incorreto. Tente novamente.</div>
+        <button type="submit" class="btn btn-primary" style="width: 100%;">🔓 Entrar no Sistema</button>
+      </form>
+      <div class="login-demo-hint">
+        <small>💡 <strong>PIN padrão de demonstração:</strong> <code>1234</code> para todos os usuários iniciais.</small>
+      </div>
+    </div>
+  </div>
+
+  <div class="app-layout" id="appLayout" style="display: none;">
     <!-- Barra Lateral de Navegação (Desktop e Menu Hambúrguer Mobile) -->
     <aside class="sidebar" id="sidebar">
       <div class="sidebar-header">
@@ -39,15 +65,13 @@
         </div>
       </div>
 
-      <!-- Seletor de Perfil Ativo -->
+      <!-- Usuário Logado e Botão Sair -->
       <div class="user-profile-badge">
         <div class="avatar" id="sidebarAvatar">US</div>
         <div class="profile-info">
-          <label for="activeUserSelect">Usuário Ativo:</label>
-          <select id="activeUserSelect" class="profile-selector" title="Trocar usuário ativo">
-            <!-- Populado via JavaScript -->
-          </select>
+          <strong id="sidebarUserName" style="font-size: 0.92rem; color: #fff;">Usuário</strong>
           <span class="role-pill" id="userRoleBadge">Colaborador</span>
+          <button class="btn-switch-user" id="btnLogout" title="Sair e entrar com outro usuário">🔒 Trocar Usuário / Sair</button>
         </div>
       </div>
 
@@ -111,8 +135,14 @@
 
       <!-- Banner de Versão do Sistema -->
       <div class="version-banner" id="versionBanner">
-        <span>🆕 <strong>PontoFácil v2.0</strong> — Ponto Flexível com Saídas Pontuais, Ajustes de Batidas e Painel de Configurações</span>
+        <span>🆕 <strong>PontoFácil v3.0</strong> — Login com PIN, Tolerância de Ponto, Anexo de Atestados e Gestão Completa</span>
         <button class="btn btn-sm" style="background:rgba(255,255,255,0.2); color:#fff;" onclick="document.getElementById('versionBanner').style.display='none'">✕</button>
+      </div>
+
+      <!-- Alerta de Ponto em Aberto (Esquecimento em dias anteriores) -->
+      <div class="open-punch-alert" id="openPunchAlert" style="display: none;">
+        <span id="openPunchAlertText">⚠️ Você possui dias anteriores sem registro de Saída Final.</span>
+        <button class="btn btn-sm btn-warning" id="btnFixOpenPunch">Corrigir Agora</button>
       </div>
 
       <!-- Banner Mobile de Instalação -->
@@ -292,6 +322,11 @@
               <textarea id="justMotivo" class="input-control" rows="3" placeholder="Descreva os detalhes da ocorrência para análise da gestão..." required></textarea>
             </div>
 
+            <div class="form-group">
+              <label for="justAnexo">Anexar Atestado / Comprovante (Imagem ou PDF - até 1,5 MB, opcional)</label>
+              <input type="file" id="justAnexo" class="input-control" accept="image/*,.pdf">
+            </div>
+
             <div class="form-actions">
               <button type="submit" class="btn btn-primary">📤 Enviar Justificativa</button>
             </div>
@@ -311,6 +346,7 @@
                   <th>Tipo</th>
                   <th>Motivo</th>
                   <th>Horas</th>
+                  <th>Anexo</th>
                   <th>Status</th>
                   <th>Parecer do Gestor</th>
                 </tr>
@@ -396,11 +432,38 @@
           </div>
         </div>
 
+        <!-- Visão Rápida da Equipe (Resumo por Colaborador) -->
+        <div class="content-card mt-4">
+          <div class="card-header flex-wrap">
+            <div>
+              <h3>⚡ Visão Rápida por Colaborador</h3>
+              <p class="text-muted">Status de hoje, horas acumuladas no mês e acesso direto ao histórico individual</p>
+            </div>
+            <div class="filters-row">
+              <input type="text" id="admSearchEmployee" class="input-control" placeholder="🔎 Buscar colaborador ou cargo...">
+            </div>
+          </div>
+          <div class="team-overview-grid" id="admTeamOverviewGrid">
+            <!-- Cards populados via JS -->
+          </div>
+        </div>
+
         <!-- Aprovação de Justificativas -->
         <div class="content-card mt-4">
-          <div class="card-header">
-            <h3>Aprovação de Ocorrências e Atestados</h3>
-            <p class="text-muted">Analise e dê parecer nas solicitações dos colaboradores</p>
+          <div class="card-header flex-wrap">
+            <div>
+              <h3>Aprovação de Ocorrências e Atestados</h3>
+              <p class="text-muted">Analise, dê parecer e consulte o histórico de solicitações</p>
+            </div>
+            <div class="filters-row">
+              <label for="admFilterJustStatus">Status:</label>
+              <select id="admFilterJustStatus" class="input-control">
+                <option value="Pendente">Pendentes</option>
+                <option value="Aprovada">Aprovadas</option>
+                <option value="Rejeitada">Rejeitadas</option>
+                <option value="all">Todas</option>
+              </select>
+            </div>
           </div>
           <div class="table-responsive">
             <table class="data-table">
@@ -411,6 +474,7 @@
                   <th>Tipo</th>
                   <th>Motivo</th>
                   <th>Horas</th>
+                  <th>Anexo</th>
                   <th>Status</th>
                   <th>Ações</th>
                 </tr>
@@ -426,15 +490,16 @@
         <div class="content-card mt-4">
           <div class="card-header flex-wrap">
             <div>
-              <h3>Espelho de Ponto da Equipe</h3>
-              <p class="text-muted">Acompanhe horários, batidas flexíveis e saldos de qualquer colaborador</p>
+              <h3>Espelho Completo de Batidas da Equipe</h3>
+              <p class="text-muted">Acompanhe todas as batidas, saídas pontuais, observações e saldos</p>
             </div>
             <div class="filters-row">
-              <label for="admFilterEmployee">Filtrar:</label>
               <select id="admFilterEmployee" class="input-control">
                 <option value="all">Todos os Colaboradores</option>
               </select>
-              <button class="btn btn-sm btn-outline" id="btnAdmExportCsv">📥 Exportar Relatório (CSV)</button>
+              <input type="month" id="admFilterMonth" class="input-control" title="Filtrar por mês">
+              <button class="btn btn-sm btn-outline" id="btnAdmClearFilters">Limpar</button>
+              <button class="btn btn-sm btn-outline" id="btnAdmExportCsv">📥 Exportar CSV</button>
             </div>
           </div>
           <div class="table-responsive">
@@ -443,7 +508,7 @@
                 <tr>
                   <th>Colaborador</th>
                   <th>Data</th>
-                  <th>Batidas Realizadas</th>
+                  <th>Batidas Realizadas (com Motivos)</th>
                   <th>Horas Trabalhadas</th>
                   <th>Saldo</th>
                   <th>Localização / GPS</th>
@@ -504,6 +569,10 @@
                   <label for="regCarga">Carga Diária (h)</label>
                   <input type="number" id="regCarga" class="input-control" value="8" min="2" max="14" step="0.5" required>
                 </div>
+                <div class="form-group col-md-2">
+                  <label for="regPin">PIN de Acesso *</label>
+                  <input type="text" id="regPin" class="input-control" value="1234" maxlength="6" inputmode="numeric" placeholder="Ex: 1234" required>
+                </div>
               </div>
 
               <div class="form-actions">
@@ -528,6 +597,7 @@
                     <th>Departamento</th>
                     <th>Perfil</th>
                     <th>Carga Diária</th>
+                    <th>PIN</th>
                     <th>Ações</th>
                   </tr>
                 </thead>
@@ -536,6 +606,54 @@
                 </tbody>
               </table>
             </div>
+          </div>
+
+          <!-- Bloco 3: Regras de Ponto e Tolerância -->
+          <div class="content-card mt-4">
+            <div class="card-header">
+              <div>
+                <h3>⏱️ Regras de Ponto e Tolerância Diária</h3>
+                <p class="text-muted">Pequenas variações dentro da tolerância não geram saldo positivo ou negativo</p>
+              </div>
+            </div>
+            <form id="toleranceSettingsForm" class="app-form">
+              <div class="form-row align-items-end">
+                <div class="form-group col-md-4">
+                  <label for="settingTolerancia">Tolerância Diária (minutos):</label>
+                  <input type="number" id="settingTolerancia" class="input-control" value="10" min="0" max="60">
+                </div>
+                <div class="form-group col-md-4">
+                  <button type="submit" class="btn btn-primary">💾 Salvar Regra de Tolerância</button>
+                </div>
+              </div>
+            </form>
+          </div>
+
+          <!-- Bloco 4: Sincronização em Nuvem Opcional (Supabase) -->
+          <div class="content-card mt-4">
+            <div class="card-header">
+              <div>
+                <h3>☁️ Sincronização em Nuvem (Opcional - Supabase)</h3>
+                <p class="text-muted">Conecte um projeto Supabase gratuito para compartilhar os registros entre celulares e computadores</p>
+              </div>
+            </div>
+            <form id="cloudSyncForm" class="app-form">
+              <div class="form-row">
+                <div class="form-group col-md-6">
+                  <label for="cloudSupabaseUrl">URL do Projeto Supabase</label>
+                  <input type="url" id="cloudSupabaseUrl" class="input-control" placeholder="https://seu-projeto.supabase.co">
+                </div>
+                <div class="form-group col-md-6">
+                  <label for="cloudSupabaseKey">Chave Pública (Anon Key)</label>
+                  <input type="password" id="cloudSupabaseKey" class="input-control" placeholder="eyJhbGciOi...">
+                </div>
+              </div>
+              <div class="form-actions d-flex gap-2 flex-wrap">
+                <button type="submit" class="btn btn-secondary">💾 Salvar Credenciais</button>
+                <button type="button" class="btn btn-primary" id="btnCloudPush">☁️ Enviar Dados para Nuvem</button>
+                <button type="button" class="btn btn-outline" id="btnCloudPull">⬇️ Baixar Dados da Nuvem</button>
+              </div>
+            </form>
           </div>
 
           <!-- Bloco 3: Parâmetros Gerais e Backup de Dados -->
@@ -704,6 +822,25 @@
     </div>
   </div>
 
-  <script src="app.js?v=20261124-200"></script>
+  <!-- ====================================================================
+       MODAL 4: VISUALIZAÇÃO DE ANEXO / ATESTADO
+       ==================================================================== -->
+  <div class="modal-overlay" id="attachmentModalOverlay">
+    <div class="modal-box modal-lg">
+      <div class="modal-header">
+        <h3 id="attachmentModalTitle">📎 Comprovante / Atestado</h3>
+        <button class="modal-close" id="btnAttachmentClose">&times;</button>
+      </div>
+      <div class="modal-body" id="attachmentModalBody" style="text-align: center;">
+        <!-- Conteúdo inserido via JS -->
+      </div>
+      <div class="modal-footer">
+        <a id="btnDownloadAttachment" class="btn btn-primary" download="comprovante">⬇️ Baixar Arquivo</a>
+        <button type="button" class="btn btn-secondary" id="btnAttachmentCancel">Fechar</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="app.js?v=20261127-300"></script>
 </body>
 </html>

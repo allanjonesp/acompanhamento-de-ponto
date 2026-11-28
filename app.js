@@ -5,7 +5,7 @@
  * ==============================================================================
  */
 
-const APP_VERSION = 'v2.0 - Ponto Flexível';
+const APP_VERSION = 'v3.0 - Completa & Segura';
 console.log('%c✅ PontoFácil ' + APP_VERSION + ' carregado!', 'color: #2563eb; font-size: 14px; font-weight: bold;');
 
 // Chaves de armazenamento no localStorage
@@ -13,11 +13,13 @@ const STORAGE_USERS = 'ponto_users';
 const STORAGE_PUNCHES = 'ponto_records';
 const STORAGE_JUSTIFICATIONS = 'ponto_justifications';
 const STORAGE_ACTIVE_USER_ID = 'ponto_active_user_id';
+const STORAGE_SETTINGS = 'ponto_settings';
 
 // Variáveis de estado global
 let users = [];
 let punches = [];
 let justifications = [];
+let appSettings = { toleranciaMinutos: 10, supabaseUrl: '', supabaseKey: '' };
 let activeUser = null;
 let weeklyChartInstance = null;
 let statusChartInstance = null;
@@ -42,7 +44,8 @@ function initDefaultData() {
         cargo: 'Gerente Geral / Operações',
         depto: 'Diretoria / Gestão',
         perfil: 'gestor',
-        cargaHoraria: 8
+        cargaHoraria: 8,
+        pin: '1234'
       },
       {
         id: 'usr-2',
@@ -51,7 +54,8 @@ function initDefaultData() {
         cargo: 'Desenvolvedora Frontend',
         depto: 'Tecnologia',
         perfil: 'colaborador',
-        cargaHoraria: 8
+        cargaHoraria: 8,
+        pin: '1234'
       },
       {
         id: 'usr-3',
@@ -60,12 +64,19 @@ function initDefaultData() {
         cargo: 'Designer UI/UX',
         depto: 'Produto',
         perfil: 'colaborador',
-        cargaHoraria: 8
+        cargaHoraria: 8,
+        pin: '1234'
       }
     ];
     saveToStorage(STORAGE_USERS, users);
   } else {
-    users = JSON.parse(storedUsers);
+    users = JSON.parse(storedUsers).map(u => ({ ...u, pin: u.pin || '1234' }));
+    saveToStorage(STORAGE_USERS, users);
+  }
+
+  const storedSettings = localStorage.getItem(STORAGE_SETTINGS);
+  if (storedSettings) {
+    appSettings = { ...appSettings, ...JSON.parse(storedSettings) };
   }
 
   if (!storedPunches) {
@@ -242,37 +253,78 @@ function startClock() {
 }
 
 /* ==========================================================================
-   5. Gestão de Perfis e Permissões Estritas
+   5. Autenticação com PIN, Gestão de Perfis e Permissões Estritas
    ========================================================================== */
 function setupUserSelector() {
-  const select = document.getElementById('activeUserSelect');
-  select.innerHTML = '';
+  const loginSelect = document.getElementById('loginUserSelect');
+  if (!loginSelect) return;
+  loginSelect.innerHTML = '';
 
   users.forEach(u => {
     const option = document.createElement('option');
     option.value = u.id;
     option.textContent = `${u.nome} (${u.perfil === 'gestor' ? 'Gestor' : 'Colaborador'})`;
-    if (u.id === activeUser.id) {
-      option.selected = true;
+    loginSelect.appendChild(option);
+  });
+}
+
+function setupAuthSystem() {
+  setupUserSelector();
+  const loginOverlay = document.getElementById('loginOverlay');
+  const appLayout = document.getElementById('appLayout');
+  const loginForm = document.getElementById('loginForm');
+  const loginError = document.getElementById('loginErrorMsg');
+  const btnLogout = document.getElementById('btnLogout');
+
+  const savedId = localStorage.getItem(STORAGE_ACTIVE_USER_ID);
+  if (savedId && users.some(u => u.id === savedId)) {
+    activeUser = users.find(u => u.id === savedId);
+    loginOverlay.style.display = 'none';
+    appLayout.style.display = 'flex';
+  } else {
+    loginOverlay.style.display = 'flex';
+    appLayout.style.display = 'none';
+  }
+
+  loginForm.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const userId = document.getElementById('loginUserSelect').value;
+    const pinInput = document.getElementById('loginPin').value.trim();
+    const foundUser = users.find(u => u.id === userId);
+
+    if (foundUser && String(foundUser.pin || '1234') === pinInput) {
+      activeUser = foundUser;
+      localStorage.setItem(STORAGE_ACTIVE_USER_ID, activeUser.id);
+      loginError.style.display = 'none';
+      document.getElementById('loginPin').value = '';
+      loginOverlay.style.display = 'none';
+      appLayout.style.display = 'flex';
+      applyUserProfile();
+    } else {
+      loginError.style.display = 'block';
     }
-    select.appendChild(option);
   });
 
-  select.addEventListener('change', (e) => {
-    const selectedId = e.target.value;
-    activeUser = users.find(u => u.id === selectedId);
-    localStorage.setItem(STORAGE_ACTIVE_USER_ID, activeUser.id);
-    applyUserProfile();
+  btnLogout.addEventListener('click', () => {
+    localStorage.removeItem(STORAGE_ACTIVE_USER_ID);
+    setupUserSelector();
+    document.getElementById('loginPin').value = '';
+    loginError.style.display = 'none';
+    appLayout.style.display = 'none';
+    loginOverlay.style.display = 'flex';
   });
 }
 
 function applyUserProfile() {
+  if (!activeUser) return;
   const avatar = document.getElementById('sidebarAvatar');
+  const sidebarName = document.getElementById('sidebarUserName');
   const roleBadge = document.getElementById('userRoleBadge');
   const welcome = document.getElementById('welcomeGreeting');
 
   const initials = activeUser.nome.split(' ').map(n => n[0]).slice(0, 2).join('').toUpperCase();
   avatar.textContent = initials;
+  if (sidebarName) sidebarName.textContent = activeUser.nome;
   roleBadge.textContent = activeUser.perfil === 'gestor' ? 'Gestor (ADM)' : 'Colaborador';
   roleBadge.className = activeUser.perfil === 'gestor' ? 'role-pill gestor' : 'role-pill';
 
@@ -300,6 +352,7 @@ function applyUserProfile() {
   }
 
   updatePunchButtonsState();
+  checkOpenPastPunches();
   renderTodayTimeline();
   renderStats();
   renderHistoryTable();
@@ -309,6 +362,28 @@ function applyUserProfile() {
   if (isGestor) {
     renderAdmDashboard();
     renderRegisteredUsersTable();
+  }
+}
+
+function checkOpenPastPunches() {
+  const alertEl = document.getElementById('openPunchAlert');
+  const alertText = document.getElementById('openPunchAlertText');
+  const btnFix = document.getElementById('btnFixOpenPunch');
+  if (!alertEl || !activeUser) return;
+
+  const todayStr = getTodayDateStr();
+  const openPast = punches
+    .filter(p => p.userId === activeUser.id && p.date < todayStr && p.punches.length > 0 && !p.punches.some(item => item.type === 'saida_final'))
+    .sort((a, b) => new Date(b.date) - new Date(a.date));
+
+  if (openPast.length > 0) {
+    const latestOpen = openPast[0];
+    const dateBr = new Date(latestOpen.date + 'T00:00:00').toLocaleDateString('pt-BR');
+    alertText.innerHTML = `⚠️ Você possui <strong>${openPast.length} dia(s) anterior(es)</strong> sem Saída Final (ex: <strong>${dateBr}</strong>).`;
+    alertEl.style.display = 'flex';
+    btnFix.onclick = () => window.openAdjustModalForRecord(latestOpen.id);
+  } else {
+    alertEl.style.display = 'none';
   }
 }
 
@@ -504,6 +579,16 @@ function calculateMinutesFromRecord(record) {
   return totalMinutes;
 }
 
+/**
+ * Calcula o saldo do dia aplicando a tolerância diária configurada.
+ */
+function calculateDailyBalance(totalMinutes, dailyWorkloadMinutes) {
+  const diff = totalMinutes - dailyWorkloadMinutes;
+  const tol = Number(appSettings.toleranciaMinutos || 0);
+  if (Math.abs(diff) <= tol) return 0;
+  return diff;
+}
+
 function renderStats() {
   const todayRecord = getTodayPunchRecord(activeUser.id);
   const todayMinutes = calculateMinutesFromRecord(todayRecord);
@@ -521,7 +606,7 @@ function renderStats() {
     monthMinutes += dayMin;
     const hasFinished = record.punches.some(p => p.type === 'saida_final');
     if (hasFinished) {
-      balanceMinutes += (dayMin - dailyWorkloadMinutes);
+      balanceMinutes += calculateDailyBalance(dayMin, dailyWorkloadMinutes);
     }
   });
 
@@ -570,7 +655,7 @@ function renderHistoryTable() {
   userPunches.forEach(record => {
     const totalMinutes = calculateMinutesFromRecord(record);
     const hasFinished = record.punches.some(p => p.type === 'saida_final');
-    const balance = hasFinished ? (totalMinutes - dailyStandardMinutes) : 0;
+    const balance = hasFinished ? calculateDailyBalance(totalMinutes, dailyStandardMinutes) : 0;
     const dateFormatted = new Date(record.date + 'T00:00:00').toLocaleDateString('pt-BR');
 
     // Gera as pílulas visuais de cada batida
@@ -786,7 +871,26 @@ window.openAdjustModalForRecord = function(recordId) {
   document.getElementById('adjustMotivo').value = rec.observacao || '';
   
   const userSelect = document.getElementById('adjustUserId');
-  userSelect.value = rec.userId;
+  const userGroup = document.getElementById('adjustUserSelectGroup');
+  userSelect.innerHTML = '';
+
+  if (activeUser.perfil === 'gestor') {
+    userGroup.style.display = 'block';
+    users.forEach(u => {
+      const opt = document.createElement('option');
+      opt.value = u.id;
+      opt.textContent = `${u.nome} (${u.cargo})`;
+      if (u.id === rec.userId) opt.selected = true;
+      userSelect.appendChild(opt);
+    });
+  } else {
+    userGroup.style.display = 'none';
+    const opt = document.createElement('option');
+    opt.value = activeUser.id;
+    opt.textContent = activeUser.nome;
+    opt.selected = true;
+    userSelect.appendChild(opt);
+  }
 
   const container = document.getElementById('punchRowsContainer');
   container.innerHTML = '';
@@ -829,7 +933,7 @@ function setupQuickExitModal() {
 }
 
 /* ==========================================================================
-   11. Justificativas de Ausências
+   11. Justificativas de Ausências (Com Anexo Base64)
    ========================================================================== */
 function setupJustificationForm() {
   const form = document.getElementById('justificativaForm');
@@ -841,33 +945,52 @@ function setupJustificationForm() {
     const tipo = document.getElementById('justTipo').value;
     const horas = parseFloat(document.getElementById('justHoras').value) || activeUser.cargaHoraria || 8;
     const motivo = document.getElementById('justMotivo').value.trim();
+    const fileInput = document.getElementById('justAnexo');
+    const file = fileInput && fileInput.files ? fileInput.files[0] : null;
 
     if (!data || !tipo || !motivo) {
       alert('Preencha os campos obrigatórios (*).');
       return;
     }
 
-    const newJust = {
-      id: 'jst-' + Math.random().toString(36).substr(2, 9),
-      userId: activeUser.id,
-      userName: activeUser.nome,
-      createdAt: new Date().toLocaleDateString('pt-BR'),
-      date: data,
-      tipo: tipo,
-      horas: horas,
-      motivo: motivo,
-      status: 'Pendente',
-      parecer: ''
+    const saveJustification = (anexoObj = null) => {
+      const newJust = {
+        id: 'jst-' + Math.random().toString(36).substr(2, 9),
+        userId: activeUser.id,
+        userName: activeUser.nome,
+        createdAt: new Date().toLocaleDateString('pt-BR'),
+        date: data,
+        tipo: tipo,
+        horas: horas,
+        motivo: motivo,
+        anexo: anexoObj,
+        status: 'Pendente',
+        parecer: ''
+      };
+
+      justifications.unshift(newJust);
+      saveToStorage(STORAGE_JUSTIFICATIONS, justifications);
+
+      alert('✅ Justificativa enviada para aprovação do gestor!');
+      form.reset();
+      renderUserJustifications();
+      renderStats();
+      if (activeUser.perfil === 'gestor') renderAdmDashboard();
     };
 
-    justifications.unshift(newJust);
-    saveToStorage(STORAGE_JUSTIFICATIONS, justifications);
-
-    alert('✅ Justificativa enviada para aprovação do gestor!');
-    form.reset();
-    renderUserJustifications();
-    renderStats();
-    if (activeUser.perfil === 'gestor') renderAdmDashboard();
+    if (file) {
+      if (file.size > 1.5 * 1024 * 1024) {
+        alert('O arquivo excede o limite de 1,5 MB para armazenamento local. Escolha um arquivo menor.');
+        return;
+      }
+      const reader = new FileReader();
+      reader.onload = (ev) => {
+        saveJustification({ name: file.name, type: file.type, dataUrl: ev.target.result });
+      };
+      reader.readAsDataURL(file);
+    } else {
+      saveJustification(null);
+    }
   });
 }
 
@@ -877,7 +1000,7 @@ function renderUserJustifications() {
 
   const userJust = justifications.filter(j => j.userId === activeUser.id);
   if (userJust.length === 0) {
-    tbody.innerHTML = '<tr><td colspan="7" style="text-align: center; color: var(--text-muted); padding: 16px;">Nenhuma justificativa registrada.</td></tr>';
+    tbody.innerHTML = '<tr><td colspan="8" style="text-align: center; color: var(--text-muted); padding: 16px;">Nenhuma justificativa registrada.</td></tr>';
     return;
   }
 
@@ -886,6 +1009,10 @@ function renderUserJustifications() {
     if (j.status === 'Aprovada') badgeClass = 'badge-success';
     if (j.status === 'Rejeitada') badgeClass = 'badge-danger';
 
+    const anexoHtml = j.anexo
+      ? `<button class="btn btn-sm btn-outline" onclick="openAttachmentModal('${j.id}')">📎 Ver</button>`
+      : '<span class="text-muted">--</span>';
+
     const tr = document.createElement('tr');
     tr.innerHTML = `
       <td>${j.createdAt}</td>
@@ -893,11 +1020,42 @@ function renderUserJustifications() {
       <td><strong>${j.tipo}</strong></td>
       <td>${escapeHTML(j.motivo)}</td>
       <td>${j.horas}h</td>
+      <td>${anexoHtml}</td>
       <td><span class="badge ${badgeClass}">${j.status}</span></td>
       <td>${j.parecer ? `<em>"${escapeHTML(j.parecer)}"</em>` : '<span class="text-muted">Em análise</span>'}</td>
     `;
     tbody.appendChild(tr);
   });
+}
+
+window.openAttachmentModal = function(justId) {
+  const j = justifications.find(item => item.id === justId);
+  if (!j || !j.anexo) return;
+
+  const modal = document.getElementById('attachmentModalOverlay');
+  const title = document.getElementById('attachmentModalTitle');
+  const body = document.getElementById('attachmentModalBody');
+  const downloadBtn = document.getElementById('btnDownloadAttachment');
+
+  title.textContent = `📎 ${j.anexo.name}`;
+  downloadBtn.href = j.anexo.dataUrl;
+  downloadBtn.download = j.anexo.name;
+
+  if (j.anexo.type && j.anexo.type.startsWith('image/')) {
+    body.innerHTML = `<img src="${j.anexo.dataUrl}" alt="Comprovante" style="max-width: 100%; max-height: 60vh; border-radius: 8px;">`;
+  } else if (j.anexo.type === 'application/pdf') {
+    body.innerHTML = `<iframe src="${j.anexo.dataUrl}" style="width: 100%; height: 60vh; border: none; border-radius: 8px;"></iframe>`;
+  } else {
+    body.innerHTML = `<p class="text-muted">Pré-visualização indisponível. Clique em "Baixar Arquivo" abaixo.</p>`;
+  }
+
+  modal.classList.add('active');
+};
+
+function setupAttachmentModal() {
+  const modal = document.getElementById('attachmentModalOverlay');
+  document.getElementById('btnAttachmentClose').addEventListener('click', () => modal.classList.remove('active'));
+  document.getElementById('btnAttachmentCancel').addEventListener('click', () => modal.classList.remove('active'));
 }
 
 function escapeHTML(str) {
@@ -933,27 +1091,11 @@ function renderAdmDashboard() {
   });
   document.getElementById('statAdmTeamHours').textContent = `${Math.floor(totalTeamMinutes / 60)}h`;
 
-  // Tabela de justificativas pendentes
-  const justTbody = document.getElementById('admJustificationsTableBody');
-  justTbody.innerHTML = '';
+  // Tabela de justificativas com filtro de status
+  renderAdmJustificationsTable();
 
-  if (pendingJust.length === 0) {
-    justTbody.innerHTML = '<tr><td colspan="7" style="text-align: center; color: var(--text-muted); padding: 16px;">Nenhuma justificativa pendente de aprovação.</td></tr>';
-  } else {
-    pendingJust.forEach(j => {
-      const tr = document.createElement('tr');
-      tr.innerHTML = `
-        <td><strong>${j.userName}</strong></td>
-        <td>${new Date(j.date + 'T00:00:00').toLocaleDateString('pt-BR')}</td>
-        <td>${j.tipo}</td>
-        <td>${escapeHTML(j.motivo)}</td>
-        <td>${j.horas}h</td>
-        <td><span class="badge badge-warning">${j.status}</span></td>
-        <td><button class="btn btn-sm btn-primary" onclick="openReviewModal('${j.id}')">🔍 Avaliar</button></td>
-      `;
-      justTbody.appendChild(tr);
-    });
-  }
+  // Visão rápida por colaborador
+  renderAdmTeamOverview();
 
   // Preenche filtro de colaboradores
   const selectFilter = document.getElementById('admFilterEmployee');
@@ -970,14 +1112,167 @@ function renderAdmDashboard() {
   renderAdmTeamPunchTable();
 }
 
+function renderAdmJustificationsTable() {
+  const justTbody = document.getElementById('admJustificationsTableBody');
+  const statusFilterEl = document.getElementById('admFilterJustStatus');
+  const statusFilter = statusFilterEl ? statusFilterEl.value : 'Pendente';
+  justTbody.innerHTML = '';
+
+  let filteredJust = justifications;
+  if (statusFilter !== 'all') {
+    filteredJust = justifications.filter(j => j.status === statusFilter);
+  }
+
+  if (filteredJust.length === 0) {
+    justTbody.innerHTML = '<tr><td colspan="8" style="text-align: center; color: var(--text-muted); padding: 16px;">Nenhuma ocorrência encontrada neste filtro.</td></tr>';
+    return;
+  }
+
+  filteredJust.forEach(j => {
+    let badgeClass = 'badge-warning';
+    if (j.status === 'Aprovada') badgeClass = 'badge-success';
+    if (j.status === 'Rejeitada') badgeClass = 'badge-danger';
+
+    const anexoHtml = j.anexo
+      ? `<button class="btn btn-sm btn-outline" onclick="openAttachmentModal('${j.id}')">📎 Ver</button>`
+      : '<span class="text-muted">--</span>';
+
+    const actionHtml = j.status === 'Pendente'
+      ? `<button class="btn btn-sm btn-primary" onclick="openReviewModal('${j.id}')">🔍 Avaliar</button>`
+      : `<button class="btn btn-sm btn-outline" onclick="openReviewModal('${j.id}')" title="Reavaliar ou ver detalhes">✏️ Reavaliar</button>`;
+
+    const tr = document.createElement('tr');
+    tr.innerHTML = `
+      <td><strong>${j.userName}</strong></td>
+      <td>${new Date(j.date + 'T00:00:00').toLocaleDateString('pt-BR')}</td>
+      <td>${j.tipo}</td>
+      <td>${escapeHTML(j.motivo)}</td>
+      <td>${j.horas}h</td>
+      <td>${anexoHtml}</td>
+      <td><span class="badge ${badgeClass}">${j.status}</span></td>
+      <td>${actionHtml}</td>
+    `;
+    justTbody.appendChild(tr);
+  });
+}
+
+function renderAdmTeamOverview() {
+  const grid = document.getElementById('admTeamOverviewGrid');
+  if (!grid) return;
+
+  const searchInput = document.getElementById('admSearchEmployee');
+  const searchTerm = searchInput ? searchInput.value.trim().toLowerCase() : '';
+  grid.innerHTML = '';
+
+  const filteredUsers = users.filter(u =>
+    u.nome.toLowerCase().includes(searchTerm) ||
+    u.cargo.toLowerCase().includes(searchTerm) ||
+    u.depto.toLowerCase().includes(searchTerm)
+  );
+
+  if (filteredUsers.length === 0) {
+    grid.innerHTML = '<p class="text-muted">Nenhum colaborador encontrado na busca.</p>';
+    return;
+  }
+
+  const todayStr = getTodayDateStr();
+  const currentMonthStr = new Date().toISOString().slice(0, 7);
+
+  filteredUsers.forEach(u => {
+    const initials = u.nome.split(' ').map(n => n[0]).slice(0, 2).join('').toUpperCase();
+    const todayRec = punches.find(p => p.userId === u.id && p.date === todayStr);
+
+    let todayStatusText = 'Sem ponto hoje';
+    let todayBadgeClass = 'badge-neutral';
+    if (todayRec && todayRec.punches.length > 0) {
+      const last = todayRec.punches[todayRec.punches.length - 1];
+      if (last.type === 'entrada' || last.type === 'retorno') {
+        todayStatusText = `Trabalhando (desde ${last.time})`;
+        todayBadgeClass = 'badge-success';
+      } else if (last.type === 'saida_pontual') {
+        todayStatusText = `Saída: ${last.motivo || 'Intervalo'}`;
+        todayBadgeClass = 'badge-warning';
+      } else if (last.type === 'saida_final') {
+        todayStatusText = `Encerrado (${last.time})`;
+        todayBadgeClass = 'badge-info';
+      }
+    }
+
+    const monthRecs = punches.filter(p => p.userId === u.id && p.date.startsWith(currentMonthStr));
+    let monthMinutes = 0;
+    let balanceMinutes = 0;
+    const dailyWorkload = (u.cargaHoraria || 8) * 60;
+
+    monthRecs.forEach(rec => {
+      const mins = calculateMinutesFromRecord(rec);
+      monthMinutes += mins;
+      if (rec.punches.some(p => p.type === 'saida_final')) {
+        balanceMinutes += calculateDailyBalance(mins, dailyWorkload);
+      }
+    });
+
+    const pendingCount = justifications.filter(j => j.userId === u.id && j.status === 'Pendente').length;
+
+    const card = document.createElement('div');
+    card.className = 'team-member-card';
+    card.innerHTML = `
+      <div class="team-member-header">
+        <div class="team-member-id">
+          <div class="team-avatar">${initials}</div>
+          <div>
+            <div class="team-member-name">${escapeHTML(u.nome)}</div>
+            <div class="team-member-role">${escapeHTML(u.cargo)} • ${escapeHTML(u.depto)}</div>
+          </div>
+        </div>
+        <span class="badge ${todayBadgeClass}">${todayStatusText}</span>
+      </div>
+      <div class="team-member-stats">
+        <div class="team-stat-item">
+          <span>Horas Mês</span>
+          <strong>${formatMinutesToHours(monthMinutes).replace('+', '')}</strong>
+        </div>
+        <div class="team-stat-item">
+          <span>Saldo Banco</span>
+          <strong style="color: ${balanceMinutes >= 0 ? 'var(--success)' : 'var(--danger)'};">
+            ${(balanceMinutes >= 0 ? '+' : '') + formatMinutesToHours(balanceMinutes)}
+          </strong>
+        </div>
+        <div class="team-stat-item">
+          <span>Pendências</span>
+          <strong style="color: ${pendingCount > 0 ? 'var(--warning)' : 'var(--text-main)'};">${pendingCount}</strong>
+        </div>
+      </div>
+      <div class="team-member-footer">
+        <small class="text-muted">${monthRecs.length} dia(s) no mês</small>
+        <button class="btn btn-sm btn-primary" onclick="filterTeamHistoryByUser('${u.id}')">📋 Ver Histórico Completo</button>
+      </div>
+    `;
+    grid.appendChild(card);
+  });
+}
+
+window.filterTeamHistoryByUser = function(userId) {
+  const select = document.getElementById('admFilterEmployee');
+  if (select) {
+    select.value = userId;
+    renderAdmTeamPunchTable();
+    select.closest('.content-card').scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
+};
+
 function renderAdmTeamPunchTable() {
   const tbody = document.getElementById('admTeamPunchTableBody');
   const filterUserId = document.getElementById('admFilterEmployee').value;
+  const filterMonthEl = document.getElementById('admFilterMonth');
+  const filterMonth = filterMonthEl ? filterMonthEl.value : '';
   tbody.innerHTML = '';
 
   let list = punches;
   if (filterUserId !== 'all') {
     list = list.filter(p => p.userId === filterUserId);
+  }
+  if (filterMonth) {
+    list = list.filter(p => p.date.startsWith(filterMonth));
   }
 
   list.sort((a, b) => new Date(b.date) - new Date(a.date));
@@ -992,21 +1287,24 @@ function renderAdmTeamPunchTable() {
     const totalMinutes = calculateMinutesFromRecord(record);
     const dailyStandard = (employee.cargaHoraria || 8) * 60;
     const hasFinished = record.punches.some(p => p.type === 'saida_final');
-    const balance = hasFinished ? (totalMinutes - dailyStandard) : 0;
+    const balance = hasFinished ? calculateDailyBalance(totalMinutes, dailyStandard) : 0;
 
     const pillsHTML = record.punches.map(p => {
       let icon = '🟢';
       if (p.type === 'saida_pontual') icon = '🟡';
       if (p.type === 'retorno') icon = '🔵';
       if (p.type === 'saida_final') icon = '🔴';
-      return `<span class="punch-pill ${p.type}">${icon} ${p.time}</span>`;
+      const motivoText = p.motivo ? ` (${escapeHTML(p.motivo)})` : '';
+      return `<span class="punch-pill ${p.type}">${icon} ${p.time}${motivoText}</span>`;
     }).join(' ');
+
+    const obsHTML = record.observacao ? `<div class="mt-1"><small class="text-muted">Obs: ${escapeHTML(record.observacao)}</small></div>` : '';
 
     const tr = document.createElement('tr');
     tr.innerHTML = `
       <td><strong>${employee.nome}</strong></td>
       <td>${new Date(record.date + 'T00:00:00').toLocaleDateString('pt-BR')}</td>
-      <td><div class="punches-pill-list">${pillsHTML || '<em class="text-muted">Sem batidas</em>'}</div></td>
+      <td><div class="punches-pill-list">${pillsHTML || '<em class="text-muted">Sem batidas</em>'}</div>${obsHTML}</td>
       <td><strong>${formatMinutesToHours(totalMinutes).replace('+', '')}</strong></td>
       <td style="color: ${balance >= 0 ? 'var(--success)' : 'var(--danger)'}; font-weight: 600;">
         ${hasFinished ? ((balance >= 0 ? '+' : '') + formatMinutesToHours(balance)) : '--'}
@@ -1101,6 +1399,7 @@ function setupSettingsAndBackup() {
     const depto = document.getElementById('regDepto').value.trim();
     const perfil = document.getElementById('regPerfil').value;
     const carga = parseFloat(document.getElementById('regCarga').value) || 8;
+    const pin = document.getElementById('regPin').value.trim() || '1234';
 
     if (!nome || !email || !cargo || !depto) {
       alert('Preencha todos os campos obrigatórios.');
@@ -1119,7 +1418,8 @@ function setupSettingsAndBackup() {
       cargo,
       depto,
       perfil,
-      cargaHoraria: carga
+      cargaHoraria: carga,
+      pin
     };
 
     users.push(newUser);
@@ -1127,10 +1427,103 @@ function setupSettingsAndBackup() {
 
     alert(`✅ Usuário "${nome}" cadastrado com sucesso como ${perfil.toUpperCase()}!`);
     regForm.reset();
+    document.getElementById('regPin').value = '1234';
     setupUserSelector();
     renderRegisteredUsersTable();
     renderAdmDashboard();
   });
+
+  // Tolerância diária configurável
+  const tolInput = document.getElementById('settingTolerancia');
+  const tolForm = document.getElementById('toleranceSettingsForm');
+  if (tolInput && tolForm) {
+    tolInput.value = appSettings.toleranciaMinutos ?? 10;
+    tolForm.addEventListener('submit', (e) => {
+      e.preventDefault();
+      appSettings.toleranciaMinutos = Math.max(0, parseInt(tolInput.value, 10) || 0);
+      saveToStorage(STORAGE_SETTINGS, appSettings);
+      alert(`✅ Tolerância diária definida para ${appSettings.toleranciaMinutos} minutos!`);
+      renderStats();
+      renderHistoryTable();
+      renderAdmDashboard();
+    });
+  }
+
+  // Sincronização em Nuvem Opcional (Supabase REST)
+  const cloudUrlInput = document.getElementById('cloudSupabaseUrl');
+  const cloudKeyInput = document.getElementById('cloudSupabaseKey');
+  const cloudForm = document.getElementById('cloudSyncForm');
+  if (cloudForm && cloudUrlInput && cloudKeyInput) {
+    cloudUrlInput.value = appSettings.supabaseUrl || '';
+    cloudKeyInput.value = appSettings.supabaseKey || '';
+
+    cloudForm.addEventListener('submit', (e) => {
+      e.preventDefault();
+      appSettings.supabaseUrl = cloudUrlInput.value.trim().replace(/\/$/, '');
+      appSettings.supabaseKey = cloudKeyInput.value.trim();
+      saveToStorage(STORAGE_SETTINGS, appSettings);
+      alert('✅ Credenciais de nuvem salvas localmente!');
+    });
+
+    document.getElementById('btnCloudPush').addEventListener('click', async () => {
+      if (!appSettings.supabaseUrl || !appSettings.supabaseKey) {
+        alert('Preencha e salve a URL do Projeto e a Anon Key do Supabase primeiro.');
+        return;
+      }
+      try {
+        const res = await fetch(`${appSettings.supabaseUrl}/rest/v1/ponto_sync`, {
+          method: 'POST',
+          headers: {
+            'apikey': appSettings.supabaseKey,
+            'Authorization': `Bearer ${appSettings.supabaseKey}`,
+            'Content-Type': 'application/json',
+            'Prefer': 'resolution=merge-duplicates'
+          },
+          body: JSON.stringify({
+            id: 'empresa-principal',
+            payload: { users, punches, justifications, appSettings },
+            updated_at: new Date().toISOString()
+          })
+        });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        alert('☁️ Dados enviados para o Supabase com sucesso!');
+      } catch (err) {
+        alert(`Erro ao enviar para nuvem (${err.message}). Verifique se a tabela "ponto_sync" (id text primary key, payload jsonb, updated_at timestamptz) existe no Supabase.`);
+      }
+    });
+
+    document.getElementById('btnCloudPull').addEventListener('click', async () => {
+      if (!appSettings.supabaseUrl || !appSettings.supabaseKey) {
+        alert('Preencha e salve a URL do Projeto e a Anon Key do Supabase primeiro.');
+        return;
+      }
+      try {
+        const res = await fetch(`${appSettings.supabaseUrl}/rest/v1/ponto_sync?id=eq.empresa-principal&select=payload`, {
+          headers: {
+            'apikey': appSettings.supabaseKey,
+            'Authorization': `Bearer ${appSettings.supabaseKey}`
+          }
+        });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const rows = await res.json();
+        if (rows && rows[0] && rows[0].payload) {
+          const data = rows[0].payload;
+          users = data.users || users;
+          punches = data.punches || punches;
+          justifications = data.justifications || justifications;
+          saveToStorage(STORAGE_USERS, users);
+          saveToStorage(STORAGE_PUNCHES, punches);
+          saveToStorage(STORAGE_JUSTIFICATIONS, justifications);
+          alert('⬇️ Dados baixados e sincronizados com sucesso!');
+          location.reload();
+        } else {
+          alert('Nenhum dado encontrado na nuvem ainda.');
+        }
+      } catch (err) {
+        alert(`Erro ao baixar da nuvem (${err.message}).`);
+      }
+    });
+  }
 
   // Exportar Backup JSON
   document.getElementById('btnExportBackup').addEventListener('click', () => {
@@ -1199,7 +1592,7 @@ function setupSettingsAndBackup() {
         const u = users.find(usr => usr.id === record.userId) || { nome: 'Desconhecido' };
         const total = calculateMinutesFromRecord(record);
         const dailyStandard = (u.cargaHoraria || 8) * 60;
-        const balance = record.punches.some(p => p.type === 'saida_final') ? (total - dailyStandard) : 0;
+        const balance = record.punches.some(p => p.type === 'saida_final') ? calculateDailyBalance(total, dailyStandard) : 0;
         const batidasStr = record.punches.map(p => `${p.time} (${p.label})`).join(' | ');
 
         csvContent += `"${u.nome}";"${record.date}";"${batidasStr}";"${formatMinutesToHours(total).replace('+', '')}";"${formatMinutesToHours(balance)}";"${record.local || ''}"\n`;
@@ -1230,6 +1623,7 @@ function renderRegisteredUsersTable() {
       <td>${u.depto}</td>
       <td><span class="badge ${isGestor ? 'badge-warning' : 'badge-info'}">${isGestor ? 'Gestor (ADM)' : 'Colaborador'}</span></td>
       <td>${u.cargaHoraria}h / dia</td>
+      <td><code>${escapeHTML(u.pin || '1234')}</code></td>
       <td>
         ${users.length > 1 ? `<button class="btn btn-sm btn-outline" onclick="deleteUser('${u.id}')" title="Excluir">🗑️ Excluir</button>` : '<span class="text-muted">Principal</span>'}
       </td>
@@ -1391,11 +1785,12 @@ document.addEventListener('DOMContentLoaded', () => {
   registerServiceWorker();
   initGeolocation();
   startClock();
-  setupUserSelector();
+  setupAuthSystem();
   setupTabs();
   setupQuickExitModal();
   setupAdjustModal();
   setupJustificationForm();
+  setupAttachmentModal();
   setupModalActions();
   setupSettingsAndBackup();
 
@@ -1412,6 +1807,14 @@ document.addEventListener('DOMContentLoaded', () => {
   });
 
   document.getElementById('admFilterEmployee').addEventListener('change', renderAdmTeamPunchTable);
+  document.getElementById('admFilterMonth').addEventListener('change', renderAdmTeamPunchTable);
+  document.getElementById('btnAdmClearFilters').addEventListener('click', () => {
+    document.getElementById('admFilterEmployee').value = 'all';
+    document.getElementById('admFilterMonth').value = '';
+    renderAdmTeamPunchTable();
+  });
+  document.getElementById('admSearchEmployee').addEventListener('input', renderAdmTeamOverview);
+  document.getElementById('admFilterJustStatus').addEventListener('change', renderAdmJustificationsTable);
   document.getElementById('btnPrintReport').addEventListener('click', () => window.print());
 
   applyUserProfile();
