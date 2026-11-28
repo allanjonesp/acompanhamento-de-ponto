@@ -1372,42 +1372,35 @@ window.openReviewModal = function(justId) {
 
 function setupModalActions() {
   const modal = document.getElementById('justModalOverlay');
+  const btnClose = document.getElementById('btnModalClose');
+  const btnApprove = document.getElementById('btnApproveJust');
+  const btnReject = document.getElementById('btnRejectJust');
 
   function closeModal() {
     modal.classList.remove('active');
     pendingJustificationIdToReview = null;
   }
 
-  async function review(status, defaultParecer) {
-    if (!pendingJustificationIdToReview) return;
-    const j = justifications.find(item => item.id === pendingJustificationIdToReview);
-    if (j) {
-      j.status = 'Aprovada';
-      j.parecer = document.getElementById('modalFeedback').value.trim() || 'Aprovado pelo gestor.';
-      saveToStorage(STORAGE_JUSTIFICATIONS, justifications);
-      alert('✅ Justificativa APROVADA!');
-      closeModal();
-      renderAll();
-    } catch (err) {
-      alert('⚠️ Não foi possível salvar o parecer: ' + friendlyError(err));
-    }
-  }
+  btnClose.addEventListener('click', closeModal);
 
-  btnReject.addEventListener('click', () => {
+  function review(status, defaultParecer) {
     if (!pendingJustificationIdToReview) return;
     const j = justifications.find(item => item.id === pendingJustificationIdToReview);
     if (j) {
-      j.status = 'Rejeitada';
-      j.parecer = document.getElementById('modalFeedback').value.trim() || 'Não atende aos critérios.';
+      j.status = status;
+      j.parecer = document.getElementById('modalFeedback').value.trim() || defaultParecer;
       saveToStorage(STORAGE_JUSTIFICATIONS, justifications);
-      alert('Justificativa REJEITADA.');
+      alert(status === 'Aprovada' ? '✅ Justificativa APROVADA!' : 'Justificativa REJEITADA.');
       closeModal();
       renderAdmDashboard();
       renderUserJustifications();
       renderStats();
       renderCharts();
     }
-  });
+  }
+
+  btnApprove.addEventListener('click', () => review('Aprovada', 'Aprovado pelo gestor.'));
+  btnReject.addEventListener('click', () => review('Rejeitada', 'Não atende aos critérios.'));
 }
 
 /* ==========================================================================
