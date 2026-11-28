@@ -224,3 +224,36 @@ begin
     end loop;
   end if;
 end $$;
+
+-- -----------------------------------------------------------------------------
+-- 6. Versão 3.1: anexo de atestado e tolerância diária da equipe
+-- -----------------------------------------------------------------------------
+
+-- Anexo (imagem ou PDF até 1,5 MB) guardado junto da justificativa
+alter table public.justificativas add column if not exists anexo_nome  text;
+alter table public.justificativas add column if not exists anexo_tipo  text;
+alter table public.justificativas add column if not exists anexo_dados text;
+alter table public.justificativas drop constraint if exists justificativas_anexo_tamanho;
+alter table public.justificativas add constraint justificativas_anexo_tamanho
+  check (anexo_dados is null or length(anexo_dados) <= 2100000);
+
+-- Configurações gerais (uma única linha, vale para toda a equipe)
+create table if not exists public.configuracoes (
+  id                 int primary key default 1 check (id = 1),
+  tolerancia_minutos int not null default 10 check (tolerancia_minutos between 0 and 60),
+  atualizado_em      timestamptz not null default now()
+);
+insert into public.configuracoes (id) values (1) on conflict (id) do nothing;
+
+alter table public.configuracoes enable row level security;
+
+drop policy if exists config_select on public.configuracoes;
+create policy config_select on public.configuracoes for select to authenticated
+  using (true);
+
+drop policy if exists config_update on public.configuracoes;
+create policy config_update on public.configuracoes for update to authenticated
+  using (public.is_gestor()) with check (public.is_gestor());
+
+revoke all on public.configuracoes from anon;
+grant select, update on public.configuracoes to authenticated;

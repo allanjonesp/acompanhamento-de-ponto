@@ -21,38 +21,80 @@
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
   
   <!-- Chart.js para indicadores visuais (CDN) -->
-  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+  <!-- Supabase (banco de dados e login da equipe) -->
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.118.0/dist/umd/supabase.js"></script>
   <!-- Cache-busting: timestamp garante que o navegador carrega a versão mais recente -->
-  <link rel="stylesheet" href="styles.css?v=20261127-300">
+  <link rel="stylesheet" href="styles.css?v=20261128-310">
 </head>
 <body>
-  <!-- TELA DE LOGIN COM PIN DE ACESSO -->
-  <div class="login-overlay" id="loginOverlay">
-    <div class="login-card">
-      <div class="login-header">
-        <img src="icon.svg" alt="PontoFácil" class="login-logo">
-        <h2>PontoFácil</h2>
-        <p class="text-muted">Acesse com seu usuário e PIN pessoal</p>
+  <!-- ====================================================================
+       TELA DE LOGIN (Supabase Auth)
+       ==================================================================== -->
+  <div class="auth-screen" id="authScreen">
+    <div class="auth-card">
+      <img src="icon.svg" alt="PontoFácil" class="auth-logo">
+      <h1>PontoFácil</h1>
+      <p class="text-muted" id="authSubtitle">Entre com seu e-mail corporativo</p>
+
+      <div class="auth-alert" id="authConfigWarning" style="display: none;">
+        ⚙️ <strong>Supabase ainda não configurado.</strong><br>
+        Preencha <code>supabaseUrl</code> e <code>supabaseAnonKey</code> no arquivo <code>config.js</code>
+        (veja o passo a passo no README).
       </div>
-      <form id="loginForm" class="app-form">
-        <div class="form-group">
-          <label for="loginUserSelect">Selecione seu Usuário / E-mail:</label>
-          <select id="loginUserSelect" class="input-control" required></select>
+
+      <div class="auth-loading" id="authLoading">Carregando...</div>
+
+      <form id="loginForm" class="auth-form" style="display: none;">
+        <label for="loginEmail">E-mail</label>
+        <input type="email" id="loginEmail" class="input-control" autocomplete="username" required>
+        <label for="loginPassword">Senha</label>
+        <input type="password" id="loginPassword" class="input-control" autocomplete="current-password" required>
+        <button type="submit" class="btn btn-primary btn-block">Entrar</button>
+        <div class="auth-links">
+          <button type="button" class="link-btn" data-auth-view="signup">Primeiro acesso? Criar conta</button>
+          <button type="button" class="link-btn" data-auth-view="reset">Esqueci minha senha</button>
         </div>
-        <div class="form-group">
-          <label for="loginPin">PIN de Acesso (4 dígitos):</label>
-          <input type="password" id="loginPin" class="input-control" maxlength="6" inputmode="numeric" placeholder="••••" required>
-        </div>
-        <div id="loginErrorMsg" class="login-error" style="display: none;">PIN incorreto. Tente novamente.</div>
-        <button type="submit" class="btn btn-primary" style="width: 100%;">🔓 Entrar no Sistema</button>
       </form>
-      <div class="login-demo-hint">
-        <small>💡 <strong>PIN padrão de demonstração:</strong> <code>1234</code> para todos os usuários iniciais.</small>
-      </div>
+
+      <form id="signupForm" class="auth-form" style="display: none;">
+        <p class="auth-hint">Depois de criar a conta, o gestor precisa aprovar seu acesso (se ele já fez seu pré-cadastro, a aprovação é automática).</p>
+        <label for="signupNome">Nome completo</label>
+        <input type="text" id="signupNome" class="input-control" autocomplete="name" maxlength="120" required>
+        <label for="signupEmail">E-mail</label>
+        <input type="email" id="signupEmail" class="input-control" autocomplete="username" required>
+        <label for="signupPassword">Crie uma senha (mín. 6 caracteres)</label>
+        <input type="password" id="signupPassword" class="input-control" autocomplete="new-password" minlength="6" required>
+        <label for="signupPassword2">Repita a senha</label>
+        <input type="password" id="signupPassword2" class="input-control" autocomplete="new-password" minlength="6" required>
+        <button type="submit" class="btn btn-primary btn-block">Criar conta</button>
+        <div class="auth-links">
+          <button type="button" class="link-btn" data-auth-view="login">Já tenho conta: Entrar</button>
+        </div>
+      </form>
+
+      <form id="resetForm" class="auth-form" style="display: none;">
+        <p class="auth-hint">Enviaremos um link para você criar uma nova senha.</p>
+        <label for="resetEmail">E-mail</label>
+        <input type="email" id="resetEmail" class="input-control" autocomplete="username" required>
+        <button type="submit" class="btn btn-primary btn-block">Enviar link</button>
+        <div class="auth-links">
+          <button type="button" class="link-btn" data-auth-view="login">Voltar para Entrar</button>
+        </div>
+      </form>
+
+      <form id="newPasswordForm" class="auth-form" style="display: none;">
+        <p class="auth-hint">Digite sua nova senha.</p>
+        <label for="newPassword">Nova senha (mín. 6 caracteres)</label>
+        <input type="password" id="newPassword" class="input-control" autocomplete="new-password" minlength="6" required>
+        <button type="submit" class="btn btn-primary btn-block">Salvar nova senha</button>
+      </form>
+
+      <div class="auth-message" id="authMessage"></div>
     </div>
   </div>
 
-  <div class="app-layout" id="appLayout" style="display: none;">
+  <div class="app-layout">
     <!-- Barra Lateral de Navegação (Desktop e Menu Hambúrguer Mobile) -->
     <aside class="sidebar" id="sidebar">
       <div class="sidebar-header">
@@ -65,13 +107,16 @@
         </div>
       </div>
 
-      <!-- Usuário Logado e Botão Sair -->
+      <!-- Usuário logado -->
       <div class="user-profile-badge">
         <div class="avatar" id="sidebarAvatar">US</div>
         <div class="profile-info">
-          <strong id="sidebarUserName" style="font-size: 0.92rem; color: #fff;">Usuário</strong>
-          <span class="role-pill" id="userRoleBadge">Colaborador</span>
-          <button class="btn-switch-user" id="btnLogout" title="Sair e entrar com outro usuário">🔒 Trocar Usuário / Sair</button>
+          <strong class="profile-name" id="activeUserName">...</strong>
+          <small class="profile-email" id="activeUserEmail"></small>
+          <div class="profile-actions">
+            <span class="role-pill" id="userRoleBadge">Colaborador</span>
+            <button class="btn-logout" id="btnLogout" title="Sair da conta">Sair ↪</button>
+          </div>
         </div>
       </div>
 
@@ -113,7 +158,7 @@
       </nav>
 
       <div class="sidebar-footer">
-        <p class="system-tag"><strong>Versão 2.0 (Ponto Flexível)</strong><br>PWA • Seguro e Offline</p>
+        <p class="system-tag"><strong>Versão 3.1</strong><br>PWA • Supabase</p>
       </div>
     </aside>
 
@@ -135,11 +180,11 @@
 
       <!-- Banner de Versão do Sistema -->
       <div class="version-banner" id="versionBanner">
-        <span>🆕 <strong>PontoFácil v3.0</strong> — Login com PIN, Tolerância de Ponto, Anexo de Atestados e Gestão Completa</span>
+        <span>🆕 <strong>PontoFácil v3.1</strong> — Dados na nuvem, tolerância diária, anexo de atestados e visão rápida da equipe</span>
         <button class="btn btn-sm" style="background:rgba(255,255,255,0.2); color:#fff;" onclick="document.getElementById('versionBanner').style.display='none'">✕</button>
       </div>
 
-      <!-- Alerta de Ponto em Aberto (Esquecimento em dias anteriores) -->
+      <!-- Alerta de Ponto em Aberto (esquecimento em dias anteriores) -->
       <div class="open-punch-alert" id="openPunchAlert" style="display: none;">
         <span id="openPunchAlertText">⚠️ Você possui dias anteriores sem registro de Saída Final.</span>
         <button class="btn btn-sm btn-warning" id="btnFixOpenPunch">Corrigir Agora</button>
@@ -323,7 +368,7 @@
             </div>
 
             <div class="form-group">
-              <label for="justAnexo">Anexar Atestado / Comprovante (Imagem ou PDF - até 1,5 MB, opcional)</label>
+              <label for="justAnexo">Anexar Atestado / Comprovante (imagem ou PDF, até 1,5 MB, opcional)</label>
               <input type="file" id="justAnexo" class="input-control" accept="image/*,.pdf">
             </div>
 
@@ -437,20 +482,18 @@
           </div>
         </div>
 
-        <!-- Visão Rápida da Equipe (Resumo por Colaborador) -->
+        <!-- Visão Rápida da Equipe -->
         <div class="content-card mt-4">
           <div class="card-header flex-wrap">
             <div>
               <h3>⚡ Visão Rápida por Colaborador</h3>
-              <p class="text-muted">Status de hoje, horas acumuladas no mês e acesso direto ao histórico individual</p>
+              <p class="text-muted">Status de hoje, horas no mês e acesso direto ao histórico individual</p>
             </div>
             <div class="filters-row">
               <input type="text" id="admSearchEmployee" class="input-control" placeholder="🔎 Buscar colaborador ou cargo...">
             </div>
           </div>
-          <div class="team-overview-grid" id="admTeamOverviewGrid">
-            <!-- Cards populados via JS -->
-          </div>
+          <div class="team-overview-grid" id="admTeamOverviewGrid"></div>
         </div>
 
         <!-- Aprovação de Justificativas -->
@@ -495,8 +538,8 @@
         <div class="content-card mt-4">
           <div class="card-header flex-wrap">
             <div>
-              <h3>Espelho Completo de Batidas da Equipe</h3>
-              <p class="text-muted">Acompanhe todas as batidas, saídas pontuais, observações e saldos</p>
+              <h3>Espelho de Ponto da Equipe</h3>
+              <p class="text-muted">Acompanhe horários, batidas flexíveis e saldos de qualquer colaborador</p>
             </div>
             <div class="filters-row">
               <label for="admFilterEmployee">Filtrar:</label>
@@ -514,7 +557,7 @@
                 <tr>
                   <th>Colaborador</th>
                   <th>Data</th>
-                  <th>Batidas Realizadas (com Motivos)</th>
+                  <th>Batidas Realizadas</th>
                   <th>Horas Trabalhadas</th>
                   <th>Saldo</th>
                   <th>Localização / GPS</th>
@@ -538,8 +581,8 @@
           <div class="content-card">
             <div class="card-header">
               <div>
-                <h3>➕ Cadastrar Novo Colaborador ou Gestor</h3>
-                <p class="text-muted">Defina quem tem perfil de colaborador ou perfil administrativo</p>
+                <h3 id="regFormTitle">➕ Pré-cadastrar Colaborador ou Gestor</h3>
+                <p class="text-muted">Opcional: quem foi pré-cadastrado já entra aprovado ao tocar em <strong>"Primeiro acesso? Criar conta"</strong> com este e-mail. Quem se cadastrar sozinho aparece na lista abaixo como <strong>"Aguardando aprovação"</strong>.</p>
               </div>
             </div>
 
@@ -575,14 +618,11 @@
                   <label for="regCarga">Carga Diária (h)</label>
                   <input type="number" id="regCarga" class="input-control" value="8" min="2" max="14" step="0.5" required>
                 </div>
-                <div class="form-group col-md-2">
-                  <label for="regPin">PIN de Acesso *</label>
-                  <input type="text" id="regPin" class="input-control" value="1234" maxlength="6" inputmode="numeric" placeholder="Ex: 1234" required>
-                </div>
               </div>
 
               <div class="form-actions">
-                <button type="submit" class="btn btn-primary">💾 Salvar Usuário</button>
+                <button type="button" class="btn btn-secondary" id="btnCancelUserEdit" style="display: none;">Cancelar edição</button>
+                <button type="submit" class="btn btn-primary" id="btnSaveUser">💾 Salvar Pré-cadastro</button>
               </div>
             </form>
           </div>
@@ -603,7 +643,7 @@
                     <th>Departamento</th>
                     <th>Perfil</th>
                     <th>Carga Diária</th>
-                    <th>PIN</th>
+                    <th>Situação</th>
                     <th>Ações</th>
                   </tr>
                 </thead>
@@ -619,50 +659,23 @@
             <div class="card-header">
               <div>
                 <h3>⏱️ Regras de Ponto e Tolerância Diária</h3>
-                <p class="text-muted">Pequenas variações dentro da tolerância não geram saldo positivo ou negativo</p>
+                <p class="text-muted">Diferenças dentro da tolerância não geram saldo positivo nem negativo no dia. Vale para toda a equipe.</p>
               </div>
             </div>
             <form id="toleranceSettingsForm" class="app-form">
               <div class="form-row align-items-end">
                 <div class="form-group col-md-4">
-                  <label for="settingTolerancia">Tolerância Diária (minutos):</label>
-                  <input type="number" id="settingTolerancia" class="input-control" value="10" min="0" max="60">
+                  <label for="settingTolerancia">Tolerância diária (minutos):</label>
+                  <input type="number" id="settingTolerancia" class="input-control" value="10" min="0" max="60" required>
                 </div>
                 <div class="form-group col-md-4">
-                  <button type="submit" class="btn btn-primary">💾 Salvar Regra de Tolerância</button>
+                  <button type="submit" class="btn btn-primary">💾 Salvar Tolerância</button>
                 </div>
               </div>
             </form>
           </div>
 
-          <!-- Bloco 4: Sincronização em Nuvem Opcional (Supabase) -->
-          <div class="content-card mt-4">
-            <div class="card-header">
-              <div>
-                <h3>☁️ Sincronização em Nuvem (Opcional - Supabase)</h3>
-                <p class="text-muted">Conecte um projeto Supabase gratuito para compartilhar os registros entre celulares e computadores</p>
-              </div>
-            </div>
-            <form id="cloudSyncForm" class="app-form">
-              <div class="form-row">
-                <div class="form-group col-md-6">
-                  <label for="cloudSupabaseUrl">URL do Projeto Supabase</label>
-                  <input type="url" id="cloudSupabaseUrl" class="input-control" placeholder="https://seu-projeto.supabase.co">
-                </div>
-                <div class="form-group col-md-6">
-                  <label for="cloudSupabaseKey">Chave Pública (Anon Key)</label>
-                  <input type="password" id="cloudSupabaseKey" class="input-control" placeholder="eyJhbGciOi...">
-                </div>
-              </div>
-              <div class="form-actions d-flex gap-2 flex-wrap">
-                <button type="submit" class="btn btn-secondary">💾 Salvar Credenciais</button>
-                <button type="button" class="btn btn-primary" id="btnCloudPush">☁️ Enviar Dados para Nuvem</button>
-                <button type="button" class="btn btn-outline" id="btnCloudPull">⬇️ Baixar Dados da Nuvem</button>
-              </div>
-            </form>
-          </div>
-
-          <!-- Bloco 3: Parâmetros Gerais e Backup de Dados -->
+          <!-- Bloco 4: Parâmetros Gerais e Backup de Dados -->
           <div class="content-card mt-4">
             <div class="card-header">
               <div>
@@ -681,12 +694,14 @@
               <hr class="divider">
               <div class="backup-item">
                 <div>
-                  <strong>Restaurar Dados a Partir de Backup</strong>
-                  <p class="text-muted">Envie um arquivo JSON exportado previamente para restaurar os dados.</p>
+                  <strong>Importar Dados da Versão Antiga</strong>
+                  <p class="text-muted">Traz marcações e justificativas de um backup JSON (ou deste navegador) para a nuvem.
+                  Os dados são ligados às pessoas pelo e-mail: faça o pré-cadastro delas antes. Dias que já existem na nuvem não são sobrescritos.</p>
                 </div>
-                <div>
+                <div class="d-flex gap-2" style="flex-wrap: wrap;">
                   <input type="file" id="fileImportBackup" accept=".json" style="display: none;">
-                  <button class="btn btn-outline" id="btnTriggerImport">⬆️ Restaurar Backup</button>
+                  <button class="btn btn-outline" id="btnTriggerImport">⬆️ Importar Arquivo JSON</button>
+                  <button class="btn btn-outline" id="btnImportLocal">💻 Importar deste Navegador</button>
                 </div>
               </div>
             </div>
@@ -837,9 +852,7 @@
         <h3 id="attachmentModalTitle">📎 Comprovante / Atestado</h3>
         <button class="modal-close" id="btnAttachmentClose">&times;</button>
       </div>
-      <div class="modal-body" id="attachmentModalBody" style="text-align: center;">
-        <!-- Conteúdo inserido via JS -->
-      </div>
+      <div class="modal-body" id="attachmentModalBody" style="text-align: center;"></div>
       <div class="modal-footer">
         <a id="btnDownloadAttachment" class="btn btn-primary" download="comprovante">⬇️ Baixar Arquivo</a>
         <button type="button" class="btn btn-secondary" id="btnAttachmentCancel">Fechar</button>
@@ -847,6 +860,7 @@
     </div>
   </div>
 
-  <script src="app.js?v=20261128-301"></script>
+  <script src="config.js?v=20261128-310"></script>
+  <script src="app.js?v=20261128-310"></script>
 </body>
 </html>

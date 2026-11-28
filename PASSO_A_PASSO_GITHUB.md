@@ -24,7 +24,7 @@ Este guia traz o passo a passo exato para salvar o projeto **Acompanhamento de P
    * Pressione `Win + R`, digite `powershell` e aperte `Enter`.
 2. Navegue até a pasta do projeto digitando o comando abaixo:
    ```powershell
-   cd "C:\Users\allan\.gemini\antigravity\scratch\acompanhamento-de-ponto"
+   cd "C:\Users\allan\projetos\acompanhamento-de-ponto"
    ```
 3. Inicialize o repositório Git local:
    ```bash

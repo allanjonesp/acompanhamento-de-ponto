@@ -1,19 +1,13 @@
 /**
  * ==============================================================================
  * Acompanhamento de Ponto - Lógica do Aplicativo em JavaScript Puro (Vanilla JS)
- * Versão 2.0: Batidas Flexíveis, Saídas Pontuais, Ajustes Retroativos e Gestão
+ * Versão 3.1: Dados na nuvem (Supabase) com login individual para a equipe,
+ *              tolerância diária, anexo de atestados e visão rápida da equipe
  * ==============================================================================
  */
 
-const APP_VERSION = 'v3.0 - Completa & Segura';
+const APP_VERSION = 'v3.1';
 console.log('%c✅ PontoFácil ' + APP_VERSION + ' carregado!', 'color: #2563eb; font-size: 14px; font-weight: bold;');
-
-// Chaves de armazenamento no localStorage
-const STORAGE_USERS = 'ponto_users';
-const STORAGE_PUNCHES = 'ponto_records';
-const STORAGE_JUSTIFICATIONS = 'ponto_justifications';
-const STORAGE_ACTIVE_USER_ID = 'ponto_active_user_id';
-const STORAGE_SETTINGS = 'ponto_settings';
 
 // Variáveis de estado (cópia local dos dados que o usuário logado pode ver)
 let sb = null;              // cliente Supabase
@@ -21,8 +15,14 @@ let users = [];             // perfis (colaborador vê só o próprio; gestor v�
 let preCadastros = [];      // e-mails autorizados que ainda não criaram conta (só gestor)
 let punches = [];           // registros de ponto por dia
 let justifications = [];
-let appSettings = { toleranciaMinutos: 10, supabaseUrl: '', supabaseKey: '' };
-let activeUser = null;
+let appSettings = { toleranciaMinutos: 10 }; // vem da tabela "configuracoes" (vale para toda a equipe)
+let activeUser = null;      // perfil de quem está logado
+let realtimeChannel = null;
+let reloadTimer = null;
+let clockStarted = false;
+let nextAuthMessage = '';   // aviso a mostrar na tela de login após sair
+let nextAuthKind = 'error';
+const MSG_PENDENTE = '⏳ Seu cadastro foi recebido e está aguardando a aprovação do gestor. Você poderá entrar assim que ele aprovar.';
 let weeklyChartInstance = null;
 let statusChartInstance = null;
 let pendingJustificationIdToReview = null;
@@ -30,133 +30,13 @@ let deferredInstallPrompt = null;
 let lastKnownLocation = null;
 
 /* ==========================================================================
-   1. Inicialização de Dados Padrão e Migração Automática
+   1. Conversão entre o formato do banco e o formato usado na tela
    ========================================================================== */
-function initDefaultData() {
-  const storedUsers = localStorage.getItem(STORAGE_USERS);
-  const storedPunches = localStorage.getItem(STORAGE_PUNCHES);
-  const storedJust = localStorage.getItem(STORAGE_JUSTIFICATIONS);
-
-  if (!storedUsers) {
-    users = [
-      {
-        id: 'usr-1',
-        nome: 'Carlos Mendes (Gestor)',
-        email: 'carlos.mendes@empresa.com',
-        cargo: 'Gerente Geral / Operações',
-        depto: 'Diretoria / Gestão',
-        perfil: 'gestor',
-        cargaHoraria: 8,
-        pin: '1234'
-      },
-      {
-        id: 'usr-2',
-        nome: 'Ana Souza',
-        email: 'ana.souza@empresa.com',
-        cargo: 'Desenvolvedora Frontend',
-        depto: 'Tecnologia',
-        perfil: 'colaborador',
-        cargaHoraria: 8,
-        pin: '1234'
-      },
-      {
-        id: 'usr-3',
-        nome: 'João Pedro Oliveira',
-        email: 'joao.pedro@empresa.com',
-        cargo: 'Designer UI/UX',
-        depto: 'Produto',
-        perfil: 'colaborador',
-        cargaHoraria: 8,
-        pin: '1234'
-      }
-    ];
-    saveToStorage(STORAGE_USERS, users);
-  } else {
-    users = JSON.parse(storedUsers).map(u => ({ ...u, pin: u.pin || '1234' }));
-    saveToStorage(STORAGE_USERS, users);
-  }
-
-  const storedSettings = localStorage.getItem(STORAGE_SETTINGS);
-  if (storedSettings) {
-    appSettings = { ...appSettings, ...JSON.parse(storedSettings) };
-  }
-
-  if (!storedPunches) {
-    const today = new Date();
-    punches = [];
-    
-    // Gera histórico para Ana Souza e Carlos Mendes com modelo de batidas flexíveis
-    for (let i = 5; i >= 1; i--) {
-      const d = new Date(today);
-      d.setDate(today.getDate() - i);
-      const dateStr = d.toISOString().split('T')[0];
-
-      // Exemplo de colaborador com saídas pontuais (ex: visita a cliente ou almoço)
-      punches.push({
-        id: 'pnc-' + Math.random().toString(36).substr(2, 9),
-        userId: 'usr-2',
-        date: dateStr,
-        punches: [
-          { time: '08:00', type: 'entrada', label: 'Entrada' },
-          { time: '10:30', type: 'saida_pontual', label: 'Saída Pontual', motivo: 'Reunião Externa' },
-          { time: '11:45', type: 'retorno', label: 'Retorno', motivo: '' },
-          { time: '12:30', type: 'saida_pontual', label: 'Saída Almoço', motivo: 'Almoço' },
-          { time: '13:30', type: 'retorno', label: 'Retorno', motivo: '' },
-          { time: i % 2 === 0 ? '17:45' : '17:00', type: 'saida_final', label: 'Saída Final' }
-        ],
-        local: 'GPS: -23.5505, -46.6333',
-        observacao: ''
-      });
-    }
-    saveToStorage(STORAGE_PUNCHES, punches);
-  } else {
-    const rawPunches = JSON.parse(storedPunches);
-    // Migração de formato antigo (entrada/intervalo/retorno/saida) para formato de lista flexível
-    punches = rawPunches.map(p => {
-      if (p.punches && Array.isArray(p.punches)) return p;
-      const convertedPunches = [];
-      if (p.entrada) convertedPunches.push({ time: p.entrada, type: 'entrada', label: 'Entrada' });
-      if (p.intervalo) convertedPunches.push({ time: p.intervalo, type: 'saida_pontual', label: 'Saída Almoço', motivo: 'Almoço' });
-      if (p.retorno) convertedPunches.push({ time: p.retorno, type: 'retorno', label: 'Retorno' });
-      if (p.saida) convertedPunches.push({ time: p.saida, type: 'saida_final', label: 'Saída Final' });
-      return {
-        id: p.id || ('pnc-' + Math.random().toString(36).substr(2, 9)),
-        userId: p.userId,
-        date: p.date,
-        punches: convertedPunches,
-        local: p.local || 'Local',
-        observacao: ''
-      };
-    });
-    saveToStorage(STORAGE_PUNCHES, punches);
-  }
-
-  if (!storedJust) {
-    justifications = [
-      {
-        id: 'jst-1',
-        userId: 'usr-2',
-        userName: 'Ana Souza',
-        createdAt: new Date().toLocaleDateString('pt-BR'),
-        date: getFormattedDateOffset(-2),
-        tipo: 'Atestado Médico',
-        horas: 8,
-        motivo: 'Consulta médica de rotina e exames laboratoriais. Atestado nº 45892.',
-        status: 'Pendente',
-        parecer: ''
-      }
-    ];
-    saveToStorage(STORAGE_JUSTIFICATIONS, justifications);
-  } else {
-    justifications = JSON.parse(storedJust);
-  }
-
-  const savedActiveUserId = localStorage.getItem(STORAGE_ACTIVE_USER_ID);
-  if (savedActiveUserId && users.some(u => u.id === savedActiveUserId)) {
-    activeUser = users.find(u => u.id === savedActiveUserId);
-  } else {
-    activeUser = users[0];
-  }
+function perfilFromRow(r) {
+  return {
+    id: r.id, nome: r.nome, email: r.email, cargo: r.cargo || '', depto: r.depto || '',
+    perfil: r.perfil, cargaHoraria: Number(r.carga_horaria) || 8, ativo: r.ativo, pendente: !!r.pendente
+  };
 }
 
 function recordFromRow(r) {
@@ -177,9 +57,14 @@ function justFromRow(r) {
   return {
     id: r.id, userId: r.user_id, createdAt: new Date(r.criado_em).toLocaleDateString('pt-BR'),
     date: r.data, tipo: r.tipo, horas: Number(r.horas), motivo: r.motivo,
-    status: r.status, parecer: r.parecer || ''
+    status: r.status, parecer: r.parecer || '',
+    anexoNome: r.anexo_nome || null, anexoTipo: r.anexo_tipo || null
   };
 }
+
+// Colunas de justificativas carregadas na lista (o arquivo do anexo só é baixado ao abrir)
+const JUST_LIST_COLS = 'id,user_id,data,tipo,horas,motivo,status,parecer,avaliado_por,criado_em,anexo_nome,anexo_tipo';
+let anexoDisponivel = true; // falso se o banco ainda não recebeu a atualização v3.1
 
 function getUserName(userId) {
   const u = users.find(item => item.id === userId);
@@ -187,7 +72,347 @@ function getUserName(userId) {
 }
 
 /* ==========================================================================
-   2. Service Worker e PWA no Celular
+   2. Acesso ao Supabase
+   ========================================================================== */
+function friendlyError(err) {
+  const msg = (err && (err.message || err.error_description || String(err))) || 'Erro desconhecido';
+  if (/Invalid login credentials/i.test(msg)) return 'E-mail ou senha incorretos.';
+  if (/Email not confirmed/i.test(msg)) return 'Confirme seu e-mail pelo link que enviamos antes de entrar.';
+  if (/EMAIL_NAO_AUTORIZADO/i.test(msg)) {
+    // Mostra o e-mail exatamente como foi digitado, para facilitar achar erros de digitação
+    const m = msg.match(/e-mail\s+(\S+@\S+)/i);
+    return `O e-mail ${m ? '"' + m[1] + '" ' : ''}não está pré-cadastrado. Confira se digitou igual ao cadastrado pelo gestor ou peça o pré-cadastro.`;
+  }
+  if (/Database error saving new user/i.test(msg)) return 'Não foi possível criar a conta por um erro no banco de dados. Avise o gestor.';
+  if (/User already registered/i.test(msg)) return 'Já existe uma conta com este e-mail. Use "Entrar" ou "Esqueci minha senha".';
+  if (/Password should be at least/i.test(msg)) return 'A senha precisa ter pelo menos 6 caracteres.';
+  if (/rate limit|too many/i.test(msg)) return 'Muitas tentativas seguidas. Aguarde alguns minutos e tente de novo.';
+  if (/ULTIMO_GESTOR/i.test(msg)) return 'O sistema precisa de pelo menos um gestor ativo.';
+  if (err && err.code === '23505') return 'Já existe um registro para este colaborador nessa data.';
+  if (/row-level security|permission denied/i.test(msg)) return 'Você não tem permissão para esta ação.';
+  if (/Failed to fetch|NetworkError|Load failed/i.test(msg)) return 'Sem conexão com a internet. Verifique a rede e tente de novo.';
+  if (/anexo_tamanho/i.test(msg)) return 'O anexo é grande demais. Use um arquivo de até 1,5 MB.';
+  if (/anexo_(nome|tipo|dados)|configuracoes/i.test(msg)) return 'O banco de dados ainda não foi atualizado para a versão 3.1. Avise o gestor.';
+  return msg;
+}
+
+// Busca todas as linhas de uma consulta (o Supabase devolve no máximo 1000 por vez)
+async function fetchAllRows(buildQuery) {
+  const pageSize = 1000;
+  let from = 0;
+  let all = [];
+  for (;;) {
+    const { data, error } = await buildQuery().range(from, from + pageSize - 1);
+    if (error) throw error;
+    all = all.concat(data);
+    if (data.length < pageSize) return all;
+    from += pageSize;
+  }
+}
+
+async function loadJustifications() {
+  try {
+    const rows = await fetchAllRows(() => sb.from('justificativas').select(JUST_LIST_COLS).order('criado_em', { ascending: false }));
+    anexoDisponivel = true;
+    return rows;
+  } catch (err) {
+    // Banco sem as colunas de anexo (schema.sql da v3.1 ainda não executado)
+    if (err && err.code === '42703') {
+      anexoDisponivel = false;
+      return fetchAllRows(() => sb.from('justificativas').select('*').order('criado_em', { ascending: false }));
+    }
+    throw err;
+  }
+}
+
+async function loadSettings() {
+  const { data, error } = await sb.from('configuracoes').select('*').eq('id', 1).maybeSingle();
+  if (error) {
+    console.warn('Configurações indisponíveis (rode o schema.sql da v3.1):', error.message);
+    return;
+  }
+  if (data) appSettings.toleranciaMinutos = Number(data.tolerancia_minutos) || 0;
+}
+
+async function loadAllData() {
+  const [perfisRows, recordRows, justRows] = await Promise.all([
+    fetchAllRows(() => sb.from('perfis').select('*').order('nome')),
+    fetchAllRows(() => sb.from('registros_ponto').select('*').order('data', { ascending: false })),
+    loadJustifications(),
+    loadSettings()
+  ]);
+  users = perfisRows.map(perfilFromRow);
+  punches = recordRows.map(recordFromRow);
+  justifications = justRows.map(justFromRow);
+
+  const me = users.find(u => u.id === activeUser.id);
+  if (me) activeUser = me;
+
+  if (activeUser.perfil === 'gestor') {
+    preCadastros = await fetchAllRows(() => sb.from('pre_cadastros').select('*').order('nome'));
+  } else {
+    preCadastros = [];
+  }
+}
+
+// Grava um registro de ponto (cria ou atualiza) e atualiza a cópia local
+async function saveRecord(record) {
+  const row = recordToRow(record);
+  const query = record.id
+    ? sb.from('registros_ponto').update(row).eq('id', record.id)
+    : sb.from('registros_ponto').insert(row);
+  const { data, error } = await query.select().single();
+  if (error) throw error;
+  const saved = recordFromRow(data);
+  punches = punches.filter(p => p.id !== saved.id).concat(saved);
+  return saved;
+}
+
+function renderAll() {
+  updatePunchButtonsState();
+  checkOpenPastPunches();
+  renderTodayTimeline();
+  renderStats();
+  renderHistoryTable();
+  renderUserJustifications();
+  renderCharts();
+  if (activeUser.perfil === 'gestor') {
+    renderAdmDashboard();
+    renderRegisteredUsersTable();
+  }
+}
+
+// Recarrega tudo do servidor (usado pela atualização em tempo real)
+function scheduleReload() {
+  clearTimeout(reloadTimer);
+  reloadTimer = setTimeout(async () => {
+    try {
+      await loadAllData();
+      if (!activeUser.ativo) {
+        await signOutWithMessage('Sua conta foi desativada pelo gestor.');
+        return;
+      }
+      applyUserProfile();
+    } catch (err) {
+      console.warn('Falha ao atualizar dados:', err);
+    }
+  }, 700);
+}
+
+function subscribeRealtime() {
+  if (realtimeChannel) sb.removeChannel(realtimeChannel);
+  realtimeChannel = sb.channel('ponto-equipe');
+  ['registros_ponto', 'justificativas', 'perfis', 'configuracoes'].forEach(table => {
+    realtimeChannel.on('postgres_changes', { event: '*', schema: 'public', table }, scheduleReload);
+  });
+  realtimeChannel.subscribe();
+}
+
+/* ==========================================================================
+   3. Login, Cadastro de Senha e Sessão
+   ========================================================================== */
+function showAuthView(view, message = '', isError = false) {
+  document.body.classList.remove('signed-in');
+  document.getElementById('authLoading').style.display = view === 'loading' ? 'block' : 'none';
+  const forms = { login: 'loginForm', signup: 'signupForm', reset: 'resetForm', newPassword: 'newPasswordForm' };
+  Object.entries(forms).forEach(([key, id]) => {
+    document.getElementById(id).style.display = key === view ? 'flex' : 'none';
+  });
+  const subtitles = {
+    login: 'Entre com seu e-mail corporativo',
+    signup: 'Primeiro acesso: crie sua senha',
+    reset: 'Recuperar senha',
+    newPassword: 'Criar nova senha',
+    loading: 'Conectando...',
+    config: 'Configuração pendente'
+  };
+  document.getElementById('authSubtitle').textContent = subtitles[view] || '';
+  setAuthMessage(message, isError);
+}
+
+function setAuthMessage(message, kind = false) {
+  // kind: true/'error' = erro, 'info' = informação, false = sucesso
+  const el = document.getElementById('authMessage');
+  el.textContent = message;
+  const cls = kind === true || kind === 'error' ? ' error' : kind === 'info' ? ' info' : message ? ' success' : '';
+  el.className = 'auth-message' + cls;
+}
+
+function getRedirectUrl() {
+  return location.protocol.startsWith('http') ? location.origin + location.pathname : undefined;
+}
+
+function setupAuthForms() {
+  document.querySelectorAll('[data-auth-view]').forEach(btn => {
+    btn.addEventListener('click', () => showAuthView(btn.getAttribute('data-auth-view')));
+  });
+
+  const withBusy = (form, fn) => async (e) => {
+    e.preventDefault();
+    const btn = form.querySelector('button[type=submit]');
+    btn.disabled = true;
+    setAuthMessage('Aguarde...');
+    try {
+      await fn();
+    } catch (err) {
+      setAuthMessage(friendlyError(err), true);
+    } finally {
+      btn.disabled = false;
+    }
+  };
+
+  const loginForm = document.getElementById('loginForm');
+  loginForm.addEventListener('submit', withBusy(loginForm, async () => {
+    const email = document.getElementById('loginEmail').value.trim();
+    const password = document.getElementById('loginPassword').value;
+    const { data, error } = await sb.auth.signInWithPassword({ email, password });
+    if (error) throw error;
+    await startSession(data.user);
+  }));
+
+  const signupForm = document.getElementById('signupForm');
+  signupForm.addEventListener('submit', withBusy(signupForm, async () => {
+    const nome = document.getElementById('signupNome').value.trim();
+    const email = document.getElementById('signupEmail').value.trim();
+    const password = document.getElementById('signupPassword').value;
+    if (!nome) throw new Error('Informe seu nome completo.');
+    if (password !== document.getElementById('signupPassword2').value) {
+      throw new Error('As senhas digitadas não são iguais.');
+    }
+    const { data, error } = await sb.auth.signUp({
+      email, password, options: { emailRedirectTo: getRedirectUrl(), data: { nome } }
+    });
+    if (error) throw error;
+    if (data.session) {
+      await startSession(data.user);
+    } else {
+      showAuthView('login', '✅ Conta criada! Abra o link de confirmação que enviamos para o seu e-mail. Depois, se o gestor ainda não tiver aprovado seu acesso, aguarde a aprovação para entrar.', 'info');
+      document.getElementById('loginEmail').value = email;
+    }
+  }));
+
+  const resetForm = document.getElementById('resetForm');
+  resetForm.addEventListener('submit', withBusy(resetForm, async () => {
+    const email = document.getElementById('resetEmail').value.trim();
+    const { error } = await sb.auth.resetPasswordForEmail(email, { redirectTo: getRedirectUrl() });
+    if (error) throw error;
+    showAuthView('login', '✅ Se o e-mail estiver cadastrado, você receberá um link para criar uma nova senha.');
+  }));
+
+  const newPasswordForm = document.getElementById('newPasswordForm');
+  newPasswordForm.addEventListener('submit', withBusy(newPasswordForm, async () => {
+    const password = document.getElementById('newPassword').value;
+    const { data, error } = await sb.auth.updateUser({ password });
+    if (error) throw error;
+    await startSession(data.user);
+  }));
+
+  document.getElementById('btnLogout').addEventListener('click', async () => {
+    if (!confirm('Deseja sair da sua conta?')) return;
+    await sb.auth.signOut();
+  });
+}
+
+async function startSession(authUser) {
+  nextAuthMessage = '';
+  showAuthView('loading');
+  const { data: perfilRow, error } = await sb.from('perfis').select('*').eq('id', authUser.id).maybeSingle();
+  if (error) {
+    showAuthView('login', friendlyError(error), true);
+    return;
+  }
+  if (!perfilRow) {
+    await signOutWithMessage('Seu acesso não foi encontrado. Fale com o gestor.');
+    return;
+  }
+  if (!perfilRow.ativo) {
+    if (perfilRow.pendente) await signOutWithMessage(MSG_PENDENTE, 'info');
+    else await signOutWithMessage('Sua conta está desativada. Fale com o gestor.');
+    return;
+  }
+
+  activeUser = perfilFromRow(perfilRow);
+  try {
+    await loadAllData();
+  } catch (err) {
+    showAuthView('login', friendlyError(err), true);
+    return;
+  }
+
+  document.body.classList.add('signed-in');
+  setAuthMessage('');
+  if (!clockStarted) {
+    startClock();
+    initGeolocation();
+    clockStarted = true;
+  }
+  applyUserProfile();
+  subscribeRealtime();
+}
+
+async function signOutWithMessage(message, kind = 'error') {
+  nextAuthMessage = message;
+  nextAuthKind = kind;
+  await sb.auth.signOut();
+  handleSignedOut();
+}
+
+function handleSignedOut() {
+  if (realtimeChannel) {
+    sb.removeChannel(realtimeChannel);
+    realtimeChannel = null;
+  }
+  activeUser = null;
+  users = [];
+  preCadastros = [];
+  punches = [];
+  justifications = [];
+  document.querySelectorAll('.modal-overlay.active').forEach(m => m.classList.remove('active'));
+  switchTab('tab-ponto');
+  document.getElementById('loginPassword').value = '';
+  if (nextAuthMessage) {
+    showAuthView('login', nextAuthMessage, nextAuthKind);
+  } else if (!document.getElementById('authMessage').classList.contains('error')) {
+    showAuthView('login');
+  }
+}
+
+async function initSupabase() {
+  const cfg = window.PONTO_CONFIG || {};
+  if (!cfg.supabaseUrl || !cfg.supabaseAnonKey) {
+    showAuthView('config');
+    document.getElementById('authConfigWarning').style.display = 'block';
+    return;
+  }
+  if (!window.supabase || !window.supabase.createClient) {
+    showAuthView('login', 'Não foi possível carregar o Supabase. Verifique sua conexão com a internet e recarregue a página.', true);
+    return;
+  }
+
+  sb = window.supabase.createClient(cfg.supabaseUrl, cfg.supabaseAnonKey);
+
+  sb.auth.onAuthStateChange((event) => {
+    // Não chamar outras funções do Supabase diretamente aqui (recomendação da biblioteca)
+    if (event === 'PASSWORD_RECOVERY') {
+      setTimeout(() => showAuthView('newPassword'), 0);
+    } else if (event === 'SIGNED_OUT') {
+      setTimeout(handleSignedOut, 0);
+    }
+  });
+
+  showAuthView('loading');
+  const { data: { session } } = await sb.auth.getSession();
+  if (location.hash.includes('type=recovery')) {
+    showAuthView('newPassword');
+  } else if (session) {
+    await startSession(session.user);
+  } else {
+    showAuthView('login');
+  }
+}
+
+/* ==========================================================================
+   4. Service Worker e PWA no Celular
    ========================================================================== */
 function registerServiceWorker() {
   if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
@@ -225,7 +450,7 @@ function registerServiceWorker() {
 }
 
 /* ==========================================================================
-   3. Geolocalização (GPS)
+   5. Geolocalização (GPS)
    ========================================================================== */
 function initGeolocation() {
   const locText = document.getElementById('locationText');
@@ -246,7 +471,7 @@ function initGeolocation() {
 }
 
 /* ==========================================================================
-   4. Relógio em Tempo Real
+   6. Relógio em Tempo Real
    ========================================================================== */
 function startClock() {
   const clockEl = document.getElementById('digitalClock');
@@ -274,146 +499,53 @@ function startClock() {
 }
 
 /* ==========================================================================
-   5. Autenticação com PIN, Gestão de Perfis e Permissões Estritas
+   7. Perfil do Usuário Logado e Permissões
    ========================================================================== */
-function setupUserSelector() {
-  const loginSelect = document.getElementById('loginUserSelect');
-  if (!loginSelect) return;
-  loginSelect.innerHTML = '';
-
-  users.forEach(u => {
-    const option = document.createElement('option');
-    option.value = u.id;
-    option.textContent = `${u.nome} (${u.perfil === 'gestor' ? 'Gestor' : 'Colaborador'})`;
-    loginSelect.appendChild(option);
-  });
-}
-
-function setupAuthSystem() {
-  setupUserSelector();
-  const loginOverlay = document.getElementById('loginOverlay');
-  const appLayout = document.getElementById('appLayout');
-  const loginForm = document.getElementById('loginForm');
-  const loginError = document.getElementById('loginErrorMsg');
-  const btnLogout = document.getElementById('btnLogout');
-
-  const savedId = localStorage.getItem(STORAGE_ACTIVE_USER_ID);
-  if (savedId && users.some(u => u.id === savedId)) {
-    activeUser = users.find(u => u.id === savedId);
-    loginOverlay.style.display = 'none';
-    appLayout.style.display = 'flex';
-  } else {
-    loginOverlay.style.display = 'flex';
-    appLayout.style.display = 'none';
-  }
-
-  loginForm.addEventListener('submit', (e) => {
-    e.preventDefault();
-    const userId = document.getElementById('loginUserSelect').value;
-    const pinInput = document.getElementById('loginPin').value.trim();
-    const foundUser = users.find(u => u.id === userId);
-
-    if (foundUser && String(foundUser.pin || '1234') === pinInput) {
-      activeUser = foundUser;
-      localStorage.setItem(STORAGE_ACTIVE_USER_ID, activeUser.id);
-      loginError.style.display = 'none';
-      document.getElementById('loginPin').value = '';
-      loginOverlay.style.display = 'none';
-      appLayout.style.display = 'flex';
-      applyUserProfile();
-    } else {
-      loginError.style.display = 'block';
-    }
-  });
-
-  btnLogout.addEventListener('click', () => {
-    localStorage.removeItem(STORAGE_ACTIVE_USER_ID);
-    setupUserSelector();
-    document.getElementById('loginPin').value = '';
-    loginError.style.display = 'none';
-    appLayout.style.display = 'none';
-    loginOverlay.style.display = 'flex';
-  });
-}
-
 function applyUserProfile() {
-  if (!activeUser) return;
   const avatar = document.getElementById('sidebarAvatar');
-  const sidebarName = document.getElementById('sidebarUserName');
   const roleBadge = document.getElementById('userRoleBadge');
   const welcome = document.getElementById('welcomeGreeting');
 
   const initials = activeUser.nome.split(' ').filter(Boolean).map(n => n[0]).slice(0, 2).join('').toUpperCase();
   avatar.textContent = initials;
-  if (sidebarName) sidebarName.textContent = activeUser.nome;
+  document.getElementById('activeUserName').textContent = activeUser.nome;
+  document.getElementById('activeUserEmail').textContent = activeUser.email;
   roleBadge.textContent = activeUser.perfil === 'gestor' ? 'Gestor (ADM)' : 'Colaborador';
   roleBadge.className = activeUser.perfil === 'gestor' ? 'role-pill gestor' : 'role-pill';
 
   welcome.textContent = `Olá, ${activeUser.nome.split(' ')[0]}!`;
 
-  // PRIVACIDADE E REGRAS DE ACESSO:
-  // Apenas gestores podem visualizar as abas de equipe e configurações
+  // PRIVACIDADE: apenas gestores veem as abas de equipe e configurações.
+  // (A proteção real dos dados está no banco: o Supabase só entrega ao
+  //  colaborador os registros dele.)
   const isGestor = activeUser.perfil === 'gestor';
-  
-  const adminElements = document.querySelectorAll('.admin-only-item');
-  adminElements.forEach(el => {
+
+  document.querySelectorAll('.admin-only-item').forEach(el => {
     el.style.display = isGestor ? 'block' : 'none';
   });
-
-  const adminBottomItems = document.querySelectorAll('.admin-bottom-item');
-  adminBottomItems.forEach(el => {
+  document.querySelectorAll('.admin-bottom-item').forEach(el => {
     el.style.display = isGestor ? 'flex' : 'none';
   });
 
-  // Se um colaborador comum estiver em aba de gestor, redireciona para Meu Ponto
   const activeTabBtn = document.querySelector('.nav-btn.active');
   const currentTab = activeTabBtn ? activeTabBtn.getAttribute('data-tab') : 'tab-ponto';
   if (!isGestor && (currentTab === 'tab-gestao' || currentTab === 'tab-configuracoes')) {
     switchTab('tab-ponto');
   }
 
-  updatePunchButtonsState();
-  checkOpenPastPunches();
-  renderTodayTimeline();
-  renderStats();
-  renderHistoryTable();
-  renderUserJustifications();
-  renderCharts();
-
-  if (isGestor) {
-    renderAdmDashboard();
-    renderRegisteredUsersTable();
-  }
-}
-
-function checkOpenPastPunches() {
-  const alertEl = document.getElementById('openPunchAlert');
-  const alertText = document.getElementById('openPunchAlertText');
-  const btnFix = document.getElementById('btnFixOpenPunch');
-  if (!alertEl || !activeUser) return;
-
-  const todayStr = getTodayDateStr();
-  const openPast = punches
-    .filter(p => p.userId === activeUser.id && p.date < todayStr && p.punches.length > 0 && !p.punches.some(item => item.type === 'saida_final'))
-    .sort((a, b) => new Date(b.date) - new Date(a.date));
-
-  if (openPast.length > 0) {
-    const latestOpen = openPast[0];
-    const dateBr = new Date(latestOpen.date + 'T00:00:00').toLocaleDateString('pt-BR');
-    alertText.innerHTML = `⚠️ Você possui <strong>${openPast.length} dia(s) anterior(es)</strong> sem Saída Final (ex: <strong>${dateBr}</strong>).`;
-    alertEl.style.display = 'flex';
-    btnFix.onclick = () => window.openAdjustModalForRecord(latestOpen.id);
-  } else {
-    alertEl.style.display = 'none';
-  }
+  renderAll();
 }
 
 /* ==========================================================================
-   6. Motor de Batidas Flexíveis (Suporte a N Saídas Pontuais)
+   8. Motor de Batidas Flexíveis (Suporte a N Saídas Pontuais)
    ========================================================================== */
 // Data AAAA-MM-DD no fuso horário local do aparelho
 function toLocalDateStr(d) {
   return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+}
+
+function getTodayDateStr() {
+  return toLocalDateStr(new Date());
 }
 
 function getTodayPunchRecord(userId) {
@@ -421,21 +553,25 @@ function getTodayPunchRecord(userId) {
   return punches.find(p => p.userId === userId && p.date === todayStr);
 }
 
-function getOrCreateTodayPunchRecord(userId) {
-  let record = getTodayPunchRecord(userId);
-  if (!record) {
-    record = {
-      id: 'pnc-' + Math.random().toString(36).substr(2, 9),
-      userId: userId,
-      date: getTodayDateStr(),
-      punches: [],
-      local: lastKnownLocation || 'Local Registrado',
-      observacao: ''
-    };
-    punches.push(record);
-    saveToStorage(STORAGE_PUNCHES, punches);
+// Avisa quando há dias anteriores com Entrada mas sem Saída Final (esquecimento)
+function checkOpenPastPunches() {
+  const alertEl = document.getElementById('openPunchAlert');
+  if (!alertEl || !activeUser) return;
+  const todayStr = getTodayDateStr();
+  const openPast = punches
+    .filter(p => p.userId === activeUser.id && p.date < todayStr && p.punches.length > 0 && !p.punches.some(item => item.type === 'saida_final'))
+    .sort((a, b) => b.date.localeCompare(a.date));
+
+  if (openPast.length === 0) {
+    alertEl.style.display = 'none';
+    return;
   }
-  return record;
+  const latest = openPast[0];
+  const dateBr = new Date(latest.date + 'T00:00:00').toLocaleDateString('pt-BR');
+  document.getElementById('openPunchAlertText').innerHTML =
+    `⚠️ Você tem <strong>${openPast.length} dia(s) anterior(es)</strong> sem Saída Final (o mais recente: <strong>${dateBr}</strong>). Esses dias não entram no saldo.`;
+  alertEl.style.display = 'flex';
+  document.getElementById('btnFixOpenPunch').onclick = () => window.openAdjustModalForRecord(latest.id);
 }
 
 function getCurrentTimeStr() {
@@ -460,66 +596,87 @@ function updatePunchButtonsState() {
     btnSaidaFinal.disabled = true;
     badge.textContent = 'Jornada Não Iniciada';
     badge.className = 'badge badge-neutral';
-    return;
+  } else {
+    const lastPunch = record.punches[record.punches.length - 1];
+
+    if (lastPunch.type === 'saida_final') {
+      btnEntrada.disabled = false; // Permite registrar nova entrada se necessário
+      btnSaidaPontual.disabled = true;
+      btnRetorno.disabled = true;
+      btnSaidaFinal.disabled = true;
+      badge.textContent = 'Jornada Finalizada';
+      badge.className = 'badge badge-info';
+    } else if (lastPunch.type === 'entrada' || lastPunch.type === 'retorno') {
+      btnEntrada.disabled = true;
+      btnSaidaPontual.disabled = false;
+      btnRetorno.disabled = true;
+      btnSaidaFinal.disabled = false;
+      badge.textContent = 'Em Atividade / Trabalho';
+      badge.className = 'badge badge-success';
+    } else if (lastPunch.type === 'saida_pontual') {
+      btnEntrada.disabled = true;
+      btnSaidaPontual.disabled = true;
+      btnRetorno.disabled = false;
+      btnSaidaFinal.disabled = true;
+      badge.textContent = `Em Saída Pontual (${lastPunch.motivo || 'Intervalo'})`;
+      badge.className = 'badge badge-warning';
+    }
   }
 
-  const lastPunch = record.punches[record.punches.length - 1];
-
-  if (lastPunch.type === 'saida_final') {
-    btnEntrada.disabled = false; // Permite reabrir ou registrar nova entrada se necessário
-    btnSaidaPontual.disabled = true;
-    btnRetorno.disabled = true;
-    btnSaidaFinal.disabled = true;
-    badge.textContent = 'Jornada Finalizada';
-    badge.className = 'badge badge-info';
-  } else if (lastPunch.type === 'entrada' || lastPunch.type === 'retorno') {
-    btnEntrada.disabled = true;
-    btnSaidaPontual.disabled = false;
-    btnRetorno.disabled = true;
-    btnSaidaFinal.disabled = false;
-    badge.textContent = 'Em Atividade / Trabalho';
-    badge.className = 'badge badge-success';
-  } else if (lastPunch.type === 'saida_pontual') {
-    btnEntrada.disabled = true;
-    btnSaidaPontual.disabled = true;
-    btnRetorno.disabled = false;
-    btnSaidaFinal.disabled = true;
-    badge.textContent = `Em Saída Pontual (${lastPunch.motivo || 'Intervalo'})`;
-    badge.className = 'badge badge-warning';
+  if (punchInProgress) {
+    [btnEntrada, btnSaidaPontual, btnRetorno, btnSaidaFinal].forEach(b => { b.disabled = true; });
   }
 }
 
-function addPunch(type, label, motivo = '') {
-  const time = getCurrentTimeStr();
-  const record = getOrCreateTodayPunchRecord(activeUser.id);
-  const feedback = document.getElementById('punchFeedback');
-
-  // Atualiza GPS se disponível
-  if (lastKnownLocation) {
-    record.local = lastKnownLocation;
-  }
-
-  record.punches.push({
-    time: time,
-    type: type,
-    label: label,
-    motivo: motivo
-  });
-
-  saveToStorage(STORAGE_PUNCHES, punches);
-
-  feedback.className = 'feedback-msg success';
-  feedback.textContent = `✅ ${label} registrada às ${time}${motivo ? ' (' + motivo + ')' : ''}!`;
-  setTimeout(() => { feedback.textContent = ''; }, 5000);
-
-  if ('vibrate' in navigator) navigator.vibrate([100, 50, 100]);
-
+async function addPunch(type, label, motivo = '') {
+  if (punchInProgress) return;
+  punchInProgress = true;
   updatePunchButtonsState();
-  renderTodayTimeline();
-  renderStats();
-  renderHistoryTable();
-  renderCharts();
-  if (activeUser.perfil === 'gestor') renderAdmDashboard();
+
+  const time = getCurrentTimeStr();
+  const feedback = document.getElementById('punchFeedback');
+  feedback.className = 'feedback-msg';
+  feedback.textContent = '⏳ Registrando...';
+
+  try {
+    // Busca a versão mais recente do dia no servidor (a pessoa pode ter batido em outro aparelho)
+    const today = getTodayDateStr();
+    const { data: fresh, error } = await sb.from('registros_ponto')
+      .select('*').eq('user_id', activeUser.id).eq('data', today).maybeSingle();
+    if (error) throw error;
+
+    const record = fresh ? recordFromRow(fresh) : {
+      id: null,
+      userId: activeUser.id,
+      date: today,
+      punches: [],
+      local: lastKnownLocation || 'Local Registrado',
+      observacao: '',
+      ajustes: []
+    };
+    if (lastKnownLocation) record.local = lastKnownLocation;
+    record.punches.push({ time, type, label, motivo });
+
+    await saveRecord(record);
+
+    feedback.className = 'feedback-msg success';
+    feedback.textContent = `✅ ${label} registrada às ${time}${motivo ? ' (' + motivo + ')' : ''}!`;
+    if ('vibrate' in navigator) navigator.vibrate([100, 50, 100]);
+  } catch (err) {
+    feedback.className = 'feedback-msg warning';
+    feedback.textContent = `⚠️ Não foi possível registrar: ${friendlyError(err)}`;
+  } finally {
+    punchInProgress = false;
+    setTimeout(() => { if (feedback.classList.contains('success')) feedback.textContent = ''; }, 5000);
+    renderAll();
+  }
+}
+
+function punchIcon(type) {
+  if (type === 'saida_pontual') return '🟡';
+  if (type === 'retorno') return '🔵';
+  if (type === 'saida_final') return '🔴';
+  return '🟢';
 }
 
 function renderTodayTimeline() {
@@ -533,29 +690,24 @@ function renderTodayTimeline() {
   }
 
   record.punches.forEach(p => {
-    let icon = '🟢';
-    if (p.type === 'saida_pontual') icon = '🟡';
-    if (p.type === 'retorno') icon = '🔵';
-    if (p.type === 'saida_final') icon = '🔴';
-
     const el = document.createElement('div');
     el.className = `timeline-item ${p.type}`;
     el.innerHTML = `
       <div class="timeline-left">
-        <span>${icon}</span>
+        <span>${punchIcon(p.type)}</span>
         <div>
-          <span class="timeline-title">${p.label || p.type}</span>
+          <span class="timeline-title">${escapeHTML(p.label || p.type)}</span>
           ${p.motivo ? `<span class="timeline-motivo">${escapeHTML(p.motivo)}</span>` : ''}
         </div>
       </div>
-      <div class="timeline-time">${p.time}</div>
+      <div class="timeline-time">${escapeHTML(p.time)}</div>
     `;
     container.appendChild(el);
   });
 }
 
 /* ==========================================================================
-   7. Cálculo de Horas Trabalhadas com Múltiplas Saídas Pontuais
+   9. Cálculo de Horas Trabalhadas com Múltiplas Saídas Pontuais
    ========================================================================== */
 function parseMinutes(timeStr) {
   if (!timeStr) return null;
@@ -577,10 +729,9 @@ function formatMinutesToHours(minutes) {
  */
 function calculateMinutesFromRecord(record) {
   if (!record || !record.punches || record.punches.length === 0) return 0;
-  
-  // Ordena batidas por horário
+
   const sorted = [...record.punches].sort((a, b) => parseMinutes(a.time) - parseMinutes(b.time));
-  
+
   let totalMinutes = 0;
   let currentStart = null;
 
@@ -603,20 +754,26 @@ function calculateMinutesFromRecord(record) {
   return totalMinutes;
 }
 
-/**
- * Calcula o saldo do dia aplicando a tolerância diária configurada.
- */
+// Saldo do dia aplicando a tolerância diária (diferenças pequenas não contam)
 function calculateDailyBalance(totalMinutes, dailyWorkloadMinutes) {
   const diff = totalMinutes - dailyWorkloadMinutes;
   const tol = Number(appSettings.toleranciaMinutos || 0);
-  if (Math.abs(diff) <= tol) return 0;
-  return diff;
+  return Math.abs(diff) <= tol ? 0 : diff;
 }
 
 function renderStats() {
   const todayRecord = getTodayPunchRecord(activeUser.id);
-  const todayMinutes = calculateMinutesFromRecord(todayRecord);
-  document.getElementById('statTodayHours').textContent = formatMinutesToHours(todayMinutes).replace('+', '');
+  let todayMinutes = calculateMinutesFromRecord(todayRecord);
+  // Período em andamento (após Entrada/Retorno sem saída) conta até agora
+  if (todayRecord && todayRecord.punches.length > 0) {
+    const sorted = [...todayRecord.punches].sort((a, b) => parseMinutes(a.time) - parseMinutes(b.time));
+    const last = sorted[sorted.length - 1];
+    if (last.type === 'entrada' || last.type === 'retorno') {
+      const now = new Date();
+      todayMinutes += Math.max(0, now.getHours() * 60 + now.getMinutes() - parseMinutes(last.time));
+    }
+  }
+  document.getElementById('statTodayHours').textContent = formatMinutesToHours(todayMinutes);
 
   const currentMonthStr = getTodayDateStr().slice(0, 7);
   const userPunchesMonth = punches.filter(p => p.userId === activeUser.id && p.date.startsWith(currentMonthStr));
@@ -634,9 +791,9 @@ function renderStats() {
     }
   });
 
-  const approvedJust = justifications.filter(j => 
-    j.userId === activeUser.id && 
-    j.status === 'Aprovada' && 
+  const approvedJust = justifications.filter(j =>
+    j.userId === activeUser.id &&
+    j.status === 'Aprovada' &&
     j.date.startsWith(currentMonthStr)
   );
   approvedJust.forEach(j => {
@@ -654,7 +811,7 @@ function renderStats() {
 }
 
 /* ==========================================================================
-   8. Histórico do Colaborador (Com Botão de Ajuste e Detalhes)
+   10. Histórico do Colaborador (Com Botão de Ajuste)
    ========================================================================== */
 function renderPunchPills(record, withMotivo) {
   return record.punches.map(p => {
@@ -668,7 +825,7 @@ function renderHistoryTable() {
   const monthFilter = document.getElementById('historyMonthFilter').value;
   tbody.innerHTML = '';
 
-  // Filtra ESTRITAMENTE para o usuário ativo (privacidade)
+  // Somente os registros do usuário logado
   let userPunches = punches.filter(p => p.userId === activeUser.id);
   if (monthFilter) {
     userPunches = userPunches.filter(p => p.date.startsWith(monthFilter));
@@ -688,27 +845,18 @@ function renderHistoryTable() {
     const hasFinished = record.punches.some(p => p.type === 'saida_final');
     const balance = hasFinished ? calculateDailyBalance(totalMinutes, dailyStandardMinutes) : 0;
     const dateFormatted = new Date(record.date + 'T00:00:00').toLocaleDateString('pt-BR');
-
-    // Gera as pílulas visuais de cada batida
-    const pillsHTML = record.punches.map(p => {
-      let icon = '🟢';
-      if (p.type === 'saida_pontual') icon = '🟡';
-      if (p.type === 'retorno') icon = '🔵';
-      if (p.type === 'saida_final') icon = '🔴';
-      const motivoText = p.motivo ? ` (${escapeHTML(p.motivo)})` : '';
-      return `<span class="punch-pill ${p.type}">${icon} ${p.time}${motivoText}</span>`;
-    }).join(' ');
+    const pillsHTML = renderPunchPills(record, true);
 
     const tr = document.createElement('tr');
     tr.innerHTML = `
       <td><strong>${dateFormatted}</strong></td>
       <td><div class="punches-pill-list">${pillsHTML || '<em class="text-muted">Sem batidas</em>'}</div></td>
-      <td><strong>${formatMinutesToHours(totalMinutes).replace('+', '')}</strong></td>
+      <td><strong>${formatMinutesToHours(totalMinutes)}</strong></td>
       <td>${activeUser.cargaHoraria || 8}h</td>
       <td style="color: ${balance >= 0 ? 'var(--success)' : 'var(--danger)'}; font-weight: 600;">
         ${hasFinished ? ((balance >= 0 ? '+' : '') + formatMinutesToHours(balance)) : '--'}
       </td>
-      <td><small class="text-muted">${record.local || 'Local'}</small></td>
+      <td><small class="text-muted">${escapeHTML(record.local || 'Local')}</small></td>
       <td><span class="badge ${hasFinished ? 'badge-success' : 'badge-warning'}">${hasFinished ? 'Concluído' : 'Em Aberto'}</span></td>
       <td>
         <button class="btn btn-sm btn-outline" onclick="openAdjustModalForRecord('${record.id}')" title="Ajustar batidas deste dia">✏️ Ajustar</button>
@@ -719,9 +867,10 @@ function renderHistoryTable() {
 }
 
 /* ==========================================================================
-   9. Ajustes de Batidas e Inserção Retroativa (Preservando GPS)
+   11. Ajustes de Batidas e Inserção Retroativa (Preservando GPS)
    ========================================================================== */
 let editingRecordId = null;
+let openAdjustModal = null;
 
 function setupAdjustModal() {
   const modal = document.getElementById('adjustModalOverlay');
@@ -737,17 +886,17 @@ function setupAdjustModal() {
     editingRecordId = recordToEdit ? recordToEdit.id : null;
     modal.classList.add('active');
 
-    // Popula seletor de usuários no modal (se for gestor, pode escolher outro; se for colaborador, só ele)
+    // Gestor escolhe o colaborador; colaborador só ajusta o próprio ponto
     const userSelect = document.getElementById('adjustUserId');
     const userGroup = document.getElementById('adjustUserSelectGroup');
     userSelect.innerHTML = '';
 
     if (activeUser.perfil === 'gestor') {
       userGroup.style.display = 'block';
-      users.forEach(u => {
+      users.filter(u => !u.pendente).forEach(u => {
         const opt = document.createElement('option');
         opt.value = u.id;
-        opt.textContent = `${u.nome} (${u.cargo})`;
+        opt.textContent = `${u.nome}${u.cargo ? ' (' + u.cargo + ')' : ''}${u.ativo ? '' : ' - inativo'}`;
         if (recordToEdit && recordToEdit.userId === u.id) opt.selected = true;
         else if (!recordToEdit && u.id === activeUser.id) opt.selected = true;
         userSelect.appendChild(opt);
@@ -773,7 +922,6 @@ function setupAdjustModal() {
     } else {
       dateInput.value = getTodayDateStr();
       motivoInput.value = '';
-      // Cria linhas padrão para facilitar
       addPunchRowToModal('08:00', 'entrada');
       addPunchRowToModal('12:00', 'saida_pontual', 'Almoço');
       addPunchRowToModal('13:00', 'retorno');
@@ -786,20 +934,23 @@ function setupAdjustModal() {
     editingRecordId = null;
   }
 
+  openAdjustModal = openModal;
+
   btnOpen.addEventListener('click', () => openModal(null));
   if (btnRetroactive) btnRetroactive.addEventListener('click', () => openModal(null));
   if (btnEditToday) btnEditToday.addEventListener('click', () => {
-    const todayRec = getTodayPunchRecord(activeUser.id);
-    openModal(todayRec);
+    openModal(getTodayPunchRecord(activeUser.id));
   });
   btnClose.addEventListener('click', closeModal);
   btnCancel.addEventListener('click', closeModal);
 
   btnAddRow.addEventListener('click', () => addPunchRowToModal('08:00', 'entrada'));
 
-  form.addEventListener('submit', (e) => {
+  form.addEventListener('submit', async (e) => {
     e.preventDefault();
-    const targetUserId = document.getElementById('adjustUserId').value;
+    const targetUserId = activeUser.perfil === 'gestor'
+      ? document.getElementById('adjustUserId').value
+      : activeUser.id;
     const targetDate = document.getElementById('adjustDate').value;
     const observacao = document.getElementById('adjustMotivo').value.trim();
 
@@ -808,11 +959,8 @@ function setupAdjustModal() {
       return;
     }
 
-    // Coleta as batidas das linhas dinâmicas
-    const rows = document.querySelectorAll('.punch-row-item');
     const collectedPunches = [];
-
-    rows.forEach(r => {
+    document.querySelectorAll('.punch-row-item').forEach(r => {
       const timeVal = r.querySelector('.row-time').value;
       const typeVal = r.querySelector('.row-type').value;
       const motivoVal = r.querySelector('.row-motivo').value.trim();
@@ -822,50 +970,67 @@ function setupAdjustModal() {
         if (typeVal === 'saida_pontual') label = 'Saída Pontual';
         if (typeVal === 'retorno') label = 'Retorno';
         if (typeVal === 'saida_final') label = 'Saída Final';
-
-        collectedPunches.push({
-          time: timeVal,
-          type: typeVal,
-          label: label,
-          motivo: motivoVal
-        });
+        collectedPunches.push({ time: timeVal, type: typeVal, label, motivo: motivoVal });
       }
     });
 
-    // Ordena as batidas por horário cronológico
     collectedPunches.sort((a, b) => parseMinutes(a.time) - parseMinutes(b.time));
 
-    // Localiza registro existente ou cria novo mantendo GPS original se houver
-    let record = punches.find(p => p.userId === targetUserId && p.date === targetDate);
-    if (!record) {
-      record = {
-        id: 'pnc-' + Math.random().toString(36).substr(2, 9),
-        userId: targetUserId,
-        date: targetDate,
-        punches: collectedPunches,
-        local: lastKnownLocation || 'Ajuste Manual',
-        observacao: observacao
-      };
-      punches.push(record);
-    } else {
-      record.punches = collectedPunches;
-      record.observacao = observacao;
-      // Mantém a geolocalização prévia gravada (exigência do usuário)
-      if (!record.local && lastKnownLocation) {
-        record.local = lastKnownLocation;
-      }
+    if (collectedPunches.length === 0) {
+      alert('Adicione pelo menos uma batida com horário.');
+      return;
     }
 
-    saveToStorage(STORAGE_PUNCHES, punches);
-    alert('✅ Registro de ponto atualizado com sucesso!');
-    closeModal();
+    const editingRecord = editingRecordId ? punches.find(p => p.id === editingRecordId) : null;
+    const sameDayRecord = punches.find(p => p.userId === targetUserId && p.date === targetDate);
+    if (editingRecord && sameDayRecord && sameDayRecord !== editingRecord) {
+      alert('Já existe um registro para este colaborador nessa data. Ajuste o registro existente pelo histórico.');
+      return;
+    }
+    const existing = editingRecord || sameDayRecord;
 
-    updatePunchButtonsState();
-    renderTodayTimeline();
-    renderStats();
-    renderHistoryTable();
-    renderCharts();
-    if (activeUser.perfil === 'gestor') renderAdmDashboard();
+    // Trilha de auditoria: quem ajustou, quando, motivo e como estava antes
+    const auditEntry = {
+      em: new Date().toISOString(),
+      por: activeUser.nome,
+      porId: activeUser.id,
+      motivo: observacao || 'Ajuste manual',
+      batidasAnteriores: existing ? existing.punches.map(p => `${p.time} ${p.label}`) : []
+    };
+
+    const record = existing
+      ? {
+          ...existing,
+          userId: targetUserId,
+          date: targetDate,
+          punches: collectedPunches,
+          observacao,
+          // Mantém a geolocalização gravada originalmente (auditoria)
+          local: existing.local || lastKnownLocation || 'Ajuste Manual',
+          ajustes: (existing.ajustes || []).concat(auditEntry)
+        }
+      : {
+          id: null,
+          userId: targetUserId,
+          date: targetDate,
+          punches: collectedPunches,
+          local: lastKnownLocation || 'Ajuste Manual',
+          observacao,
+          ajustes: [auditEntry]
+        };
+
+    const submitBtn = form.querySelector('button[type=submit]');
+    submitBtn.disabled = true;
+    try {
+      await saveRecord(record);
+      alert('✅ Registro de ponto atualizado com sucesso!');
+      closeModal();
+      renderAll();
+    } catch (err) {
+      alert('⚠️ Não foi possível salvar: ' + friendlyError(err));
+    } finally {
+      submitBtn.disabled = false;
+    }
   });
 }
 
@@ -880,7 +1045,7 @@ function addPunchRowToModal(time = '08:00', type = 'entrada', motivo = '') {
       <option value="retorno" ${type === 'retorno' ? 'selected' : ''}>🔵 Retorno</option>
       <option value="saida_final" ${type === 'saida_final' ? 'selected' : ''}>🔴 Saída Final</option>
     </select>
-    <input type="time" class="input-control row-time" value="${time}" required>
+    <input type="time" class="input-control row-time" value="${escapeHTML(time)}" required>
     <input type="text" class="input-control row-motivo" placeholder="Motivo/Obs (ex: Reunião, Almoço)" value="${escapeHTML(motivo)}" style="flex: 1;">
     <button type="button" class="btn btn-sm btn-danger" onclick="this.parentElement.remove()" title="Remover batida">❌</button>
   `;
@@ -890,81 +1055,36 @@ function addPunchRowToModal(time = '08:00', type = 'entrada', motivo = '') {
 window.openAdjustModalForRecord = function(recordId) {
   const rec = punches.find(p => p.id === recordId);
   if (!rec) return;
-
-  // Se não for gestor e o registro não for dele, bloqueia
   if (activeUser.perfil !== 'gestor' && rec.userId !== activeUser.id) {
     alert('Acesso não autorizado.');
     return;
   }
-
-  const modal = document.getElementById('adjustModalOverlay');
-  document.getElementById('adjustDate').value = rec.date;
-  document.getElementById('adjustMotivo').value = rec.observacao || '';
-  
-  const userSelect = document.getElementById('adjustUserId');
-  const userGroup = document.getElementById('adjustUserSelectGroup');
-  userSelect.innerHTML = '';
-
-  if (activeUser.perfil === 'gestor') {
-    userGroup.style.display = 'block';
-    users.forEach(u => {
-      const opt = document.createElement('option');
-      opt.value = u.id;
-      opt.textContent = `${u.nome} (${u.cargo})`;
-      if (u.id === rec.userId) opt.selected = true;
-      userSelect.appendChild(opt);
-    });
-  } else {
-    userGroup.style.display = 'none';
-    const opt = document.createElement('option');
-    opt.value = activeUser.id;
-    opt.textContent = activeUser.nome;
-    opt.selected = true;
-    userSelect.appendChild(opt);
-  }
-
-  const container = document.getElementById('punchRowsContainer');
-  container.innerHTML = '';
-  rec.punches.forEach(p => addPunchRowToModal(p.time, p.type, p.motivo));
-
-  modal.classList.add('active');
+  openAdjustModal(rec);
 };
 
 /* ==========================================================================
-   10. Modal Rápido de Saída Pontual (Almoço, Reunião, etc)
+   12. Modal Rápido de Saída Pontual (Almoço, Reunião, etc)
    ========================================================================== */
 function setupQuickExitModal() {
   const modal = document.getElementById('quickExitModalOverlay');
-  const btnClose = document.getElementById('btnQuickExitClose');
-  const btnCancel = document.getElementById('btnQuickExitCancel');
-  const btnConfirm = document.getElementById('btnConfirmQuickExit');
-  const btnTrigger = document.getElementById('btnPunchSaidaPontual');
+  const closeModal = () => modal.classList.remove('active');
 
-  function openModal() {
-    modal.classList.add('active');
-  }
+  document.getElementById('btnPunchSaidaPontual').addEventListener('click', () => modal.classList.add('active'));
+  document.getElementById('btnQuickExitClose').addEventListener('click', closeModal);
+  document.getElementById('btnQuickExitCancel').addEventListener('click', closeModal);
 
-  function closeModal() {
-    modal.classList.remove('active');
-  }
-
-  btnTrigger.addEventListener('click', openModal);
-  btnClose.addEventListener('click', closeModal);
-  btnCancel.addEventListener('click', closeModal);
-
-  btnConfirm.addEventListener('click', () => {
+  document.getElementById('btnConfirmQuickExit').addEventListener('click', () => {
     const typeSelect = document.getElementById('quickExitType');
     const obsInput = document.getElementById('quickExitObs');
     const motivoFull = `${typeSelect.value}${obsInput.value.trim() ? ' - ' + obsInput.value.trim() : ''}`;
-    
-    addPunch('saida_pontual', 'Saída Pontual', motivoFull);
     obsInput.value = '';
     closeModal();
+    addPunch('saida_pontual', 'Saída Pontual', motivoFull);
   });
 }
 
 /* ==========================================================================
-   11. Justificativas de Ausências (Com Anexo Base64)
+   13. Justificativas de Ausências
    ========================================================================== */
 function setupJustificationForm() {
   const form = document.getElementById('justificativaForm');
@@ -983,46 +1103,55 @@ function setupJustificationForm() {
       alert('Preencha os campos obrigatórios (*).');
       return;
     }
+    if (file && file.size > ANEXO_MAX_BYTES) {
+      alert('O arquivo passa de 1,5 MB. Escolha um arquivo menor (dica: tire a foto com qualidade menor ou envie só a página principal).');
+      return;
+    }
+    if (file && !anexoDisponivel) {
+      alert('O envio de anexos ainda não foi ativado no banco de dados. Envie sem anexo ou avise o gestor.');
+      return;
+    }
 
-    const saveJustification = (anexoObj = null) => {
-      const newJust = {
-        id: 'jst-' + Math.random().toString(36).substr(2, 9),
-        userId: activeUser.id,
-        userName: activeUser.nome,
-        createdAt: new Date().toLocaleDateString('pt-BR'),
-        date: data,
-        tipo: tipo,
-        horas: horas,
-        motivo: motivo,
-        anexo: anexoObj,
-        status: 'Pendente',
-        parecer: ''
-      };
-
-      justifications.unshift(newJust);
-      saveToStorage(STORAGE_JUSTIFICATIONS, justifications);
-
+    const submitBtn = form.querySelector('button[type=submit]');
+    submitBtn.disabled = true;
+    try {
+      const row0 = { user_id: activeUser.id, data, tipo, horas, motivo };
+      if (file) {
+        row0.anexo_nome = file.name.slice(0, 200);
+        row0.anexo_tipo = file.type || 'application/octet-stream';
+        row0.anexo_dados = await readFileAsDataUrl(file);
+      }
+      const { data: row, error } = await sb.from('justificativas')
+        .insert(row0)
+        .select(anexoDisponivel ? JUST_LIST_COLS : '*').single();
+      if (error) throw error;
+      justifications.unshift(justFromRow(row));
       alert('✅ Justificativa enviada para aprovação do gestor!');
       form.reset();
-      renderUserJustifications();
-      renderStats();
-      if (activeUser.perfil === 'gestor') renderAdmDashboard();
-    };
-
-    if (file) {
-      if (file.size > 1.5 * 1024 * 1024) {
-        alert('O arquivo excede o limite de 1,5 MB para armazenamento local. Escolha um arquivo menor.');
-        return;
-      }
-      const reader = new FileReader();
-      reader.onload = (ev) => {
-        saveJustification({ name: file.name, type: file.type, dataUrl: ev.target.result });
-      };
-      reader.readAsDataURL(file);
-    } else {
-      saveJustification(null);
+      renderAll();
+    } catch (err) {
+      alert('⚠️ Não foi possível enviar: ' + friendlyError(err));
+    } finally {
+      submitBtn.disabled = false;
     }
   });
+}
+
+const ANEXO_MAX_BYTES = 1.5 * 1024 * 1024;
+
+function readFileAsDataUrl(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result);
+    reader.onerror = () => reject(new Error('Não foi possível ler o arquivo.'));
+    reader.readAsDataURL(file);
+  });
+}
+
+function anexoCell(j) {
+  return j.anexoNome
+    ? `<button class="btn btn-sm btn-outline" onclick="openAttachmentModal('${j.id}')" title="${escapeHTML(j.anexoNome)}">📎 Ver</button>`
+    : '<span class="text-muted">--</span>';
 }
 
 function renderUserJustifications() {
@@ -1040,10 +1169,6 @@ function renderUserJustifications() {
     if (j.status === 'Aprovada') badgeClass = 'badge-success';
     if (j.status === 'Rejeitada') badgeClass = 'badge-danger';
 
-    const anexoHtml = j.anexo
-      ? `<button class="btn btn-sm btn-outline" onclick="openAttachmentModal('${j.id}')">📎 Ver</button>`
-      : '<span class="text-muted">--</span>';
-
     const tr = document.createElement('tr');
     tr.innerHTML = `
       <td>${j.createdAt}</td>
@@ -1051,58 +1176,82 @@ function renderUserJustifications() {
       <td><strong>${escapeHTML(j.tipo)}</strong></td>
       <td>${escapeHTML(j.motivo)}</td>
       <td>${j.horas}h</td>
-      <td>${anexoHtml}</td>
-      <td><span class="badge ${badgeClass}">${j.status}</span></td>
+      <td>${anexoCell(j)}</td>
+      <td><span class="badge ${badgeClass}">${escapeHTML(j.status)}</span></td>
       <td>${j.parecer ? `<em>"${escapeHTML(j.parecer)}"</em>` : '<span class="text-muted">Em análise</span>'}</td>
     `;
     tbody.appendChild(tr);
   });
 }
 
-window.openAttachmentModal = function(justId) {
+// Abre o anexo: baixa o arquivo do banco só neste momento
+let attachmentObjectUrl = null;
+window.openAttachmentModal = async function(justId) {
   const j = justifications.find(item => item.id === justId);
-  if (!j || !j.anexo) return;
-
+  if (!j || !j.anexoNome) return;
   const modal = document.getElementById('attachmentModalOverlay');
-  const title = document.getElementById('attachmentModalTitle');
   const body = document.getElementById('attachmentModalBody');
   const downloadBtn = document.getElementById('btnDownloadAttachment');
-
-  title.textContent = `📎 ${j.anexo.name}`;
-  downloadBtn.href = j.anexo.dataUrl;
-  downloadBtn.download = j.anexo.name;
-
-  if (j.anexo.type && j.anexo.type.startsWith('image/')) {
-    body.innerHTML = `<img src="${j.anexo.dataUrl}" alt="Comprovante" style="max-width: 100%; max-height: 60vh; border-radius: 8px;">`;
-  } else if (j.anexo.type === 'application/pdf') {
-    body.innerHTML = `<iframe src="${j.anexo.dataUrl}" style="width: 100%; height: 60vh; border: none; border-radius: 8px;"></iframe>`;
-  } else {
-    body.innerHTML = `<p class="text-muted">Pré-visualização indisponível. Clique em "Baixar Arquivo" abaixo.</p>`;
-  }
-
+  document.getElementById('attachmentModalTitle').textContent = `📎 ${j.anexoNome}`;
+  body.innerHTML = '<p class="text-muted">Carregando anexo...</p>';
+  downloadBtn.style.display = 'none';
   modal.classList.add('active');
+
+  try {
+    const { data, error } = await sb.from('justificativas').select('anexo_dados').eq('id', justId).single();
+    if (error) throw error;
+    if (!data || !data.anexo_dados) throw new Error('Anexo não encontrado.');
+    const blob = await (await fetch(data.anexo_dados)).blob();
+    if (attachmentObjectUrl) URL.revokeObjectURL(attachmentObjectUrl);
+    attachmentObjectUrl = URL.createObjectURL(blob);
+    downloadBtn.href = attachmentObjectUrl;
+    downloadBtn.download = j.anexoNome;
+    downloadBtn.style.display = 'inline-flex';
+    const tipo = j.anexoTipo || blob.type || '';
+    if (tipo.startsWith('image/')) {
+      body.innerHTML = `<img src="${attachmentObjectUrl}" alt="Comprovante" style="max-width: 100%; max-height: 60vh; border-radius: 8px;">`;
+    } else if (tipo === 'application/pdf') {
+      body.innerHTML = `<iframe src="${attachmentObjectUrl}" title="Comprovante" style="width: 100%; height: 60vh; border: none; border-radius: 8px;"></iframe>
+        <p class="text-muted" style="margin-top: 8px;">Se o PDF não aparecer (comum no celular), toque em "Baixar Arquivo".</p>`;
+    } else {
+      body.innerHTML = '<p class="text-muted">Pré-visualização indisponível. Toque em "Baixar Arquivo".</p>';
+    }
+  } catch (err) {
+    body.innerHTML = `<p class="text-muted">⚠️ Não foi possível abrir o anexo: ${escapeHTML(friendlyError(err))}</p>`;
+  }
 };
 
 function setupAttachmentModal() {
   const modal = document.getElementById('attachmentModalOverlay');
-  document.getElementById('btnAttachmentClose').addEventListener('click', () => modal.classList.remove('active'));
-  document.getElementById('btnAttachmentCancel').addEventListener('click', () => modal.classList.remove('active'));
+  const close = () => {
+    modal.classList.remove('active');
+    document.getElementById('attachmentModalBody').innerHTML = '';
+  };
+  document.getElementById('btnAttachmentClose').addEventListener('click', close);
+  document.getElementById('btnAttachmentCancel').addEventListener('click', close);
 }
 
 function escapeHTML(str) {
-  if (!str) return '';
-  return String(str).replace(/[&<>'"]/g, 
+  if (str === null || str === undefined) return '';
+  return String(str).replace(/[&<>'"]/g,
     tag => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', "'": '&#39;', '"': '&quot;' }[tag] || tag)
   );
 }
 
 /* ==========================================================================
-   12. Painel da Equipe (Exclusivo Gestor)
+   14. Painel da Equipe (Exclusivo Gestor)
    ========================================================================== */
 function renderAdmDashboard() {
   if (activeUser.perfil !== 'gestor') return;
 
-  document.getElementById('statAdmTotalEmployees').textContent = users.length;
+  document.getElementById('statAdmTotalEmployees').textContent = users.filter(u => u.ativo).length;
+
+  const pendentes = users.filter(u => u.pendente);
+  const pendingBanner = document.getElementById('pendingApprovalBanner');
+  pendingBanner.style.display = pendentes.length ? 'flex' : 'none';
+  document.getElementById('pendingApprovalText').textContent = pendentes.length === 1
+    ? `⏳ ${pendentes[0].nome} se cadastrou e aguarda sua aprovação.`
+    : `⏳ ${pendentes.length} cadastros aguardando sua aprovação.`;
 
   const todayStr = getTodayDateStr();
   const activeToday = punches.filter(p => {
@@ -1122,17 +1271,13 @@ function renderAdmDashboard() {
   });
   document.getElementById('statAdmTeamHours').textContent = `${Math.floor(totalTeamMinutes / 60)}h`;
 
-  // Tabela de justificativas com filtro de status
   renderAdmJustificationsTable();
-
-  // Visão rápida por colaborador
   renderAdmTeamOverview();
 
-  // Preenche filtro de colaboradores
   const selectFilter = document.getElementById('admFilterEmployee');
   const currentValue = selectFilter.value;
   selectFilter.innerHTML = '<option value="all">Todos os Colaboradores</option>';
-  users.forEach(u => {
+  users.filter(u => !u.pendente).forEach(u => {
     const opt = document.createElement('option');
     opt.value = u.id;
     opt.textContent = `${u.nome}${u.cargo ? ' (' + u.cargo + ')' : ''}`;
@@ -1144,138 +1289,99 @@ function renderAdmDashboard() {
 }
 
 function renderAdmJustificationsTable() {
-  const justTbody = document.getElementById('admJustificationsTableBody');
-  const statusFilterEl = document.getElementById('admFilterJustStatus');
-  const statusFilter = statusFilterEl ? statusFilterEl.value : 'Pendente';
-  justTbody.innerHTML = '';
+  const tbody = document.getElementById('admJustificationsTableBody');
+  const statusFilter = document.getElementById('admFilterJustStatus').value;
+  tbody.innerHTML = '';
 
-  let filteredJust = justifications;
-  if (statusFilter !== 'all') {
-    filteredJust = justifications.filter(j => j.status === statusFilter);
-  }
-
-  if (filteredJust.length === 0) {
-    justTbody.innerHTML = '<tr><td colspan="8" style="text-align: center; color: var(--text-muted); padding: 16px;">Nenhuma ocorrência encontrada neste filtro.</td></tr>';
+  const list = statusFilter === 'all' ? justifications : justifications.filter(j => j.status === statusFilter);
+  if (list.length === 0) {
+    tbody.innerHTML = '<tr><td colspan="8" style="text-align: center; color: var(--text-muted); padding: 16px;">Nenhuma ocorrência encontrada neste filtro.</td></tr>';
     return;
   }
 
-  filteredJust.forEach(j => {
+  list.forEach(j => {
     let badgeClass = 'badge-warning';
     if (j.status === 'Aprovada') badgeClass = 'badge-success';
     if (j.status === 'Rejeitada') badgeClass = 'badge-danger';
-
-    const anexoHtml = j.anexo
-      ? `<button class="btn btn-sm btn-outline" onclick="openAttachmentModal('${j.id}')">📎 Ver</button>`
-      : '<span class="text-muted">--</span>';
-
-    const actionHtml = j.status === 'Pendente'
+    const action = j.status === 'Pendente'
       ? `<button class="btn btn-sm btn-primary" onclick="openReviewModal('${j.id}')">🔍 Avaliar</button>`
-      : `<button class="btn btn-sm btn-outline" onclick="openReviewModal('${j.id}')" title="Reavaliar ou ver detalhes">✏️ Reavaliar</button>`;
-
+      : `<button class="btn btn-sm btn-outline" onclick="openReviewModal('${j.id}')" title="Rever o parecer">✏️ Reavaliar</button>`;
     const tr = document.createElement('tr');
     tr.innerHTML = `
-      <td><strong>${j.userName}</strong></td>
+      <td><strong>${escapeHTML(getUserName(j.userId))}</strong></td>
       <td>${new Date(j.date + 'T00:00:00').toLocaleDateString('pt-BR')}</td>
-      <td>${j.tipo}</td>
+      <td>${escapeHTML(j.tipo)}</td>
       <td>${escapeHTML(j.motivo)}</td>
       <td>${j.horas}h</td>
-      <td>${anexoHtml}</td>
-      <td><span class="badge ${badgeClass}">${j.status}</span></td>
-      <td>${actionHtml}</td>
+      <td>${anexoCell(j)}</td>
+      <td><span class="badge ${badgeClass}">${escapeHTML(j.status)}</span></td>
+      <td>${action}</td>
     `;
-    justTbody.appendChild(tr);
+    tbody.appendChild(tr);
   });
 }
 
 function renderAdmTeamOverview() {
   const grid = document.getElementById('admTeamOverviewGrid');
-  if (!grid) return;
-
-  const searchInput = document.getElementById('admSearchEmployee');
-  const searchTerm = searchInput ? searchInput.value.trim().toLowerCase() : '';
+  const term = document.getElementById('admSearchEmployee').value.trim().toLowerCase();
   grid.innerHTML = '';
 
-  const filteredUsers = users.filter(u =>
-    u.nome.toLowerCase().includes(searchTerm) ||
-    u.cargo.toLowerCase().includes(searchTerm) ||
-    u.depto.toLowerCase().includes(searchTerm)
-  );
+  const list = users
+    .filter(u => u.ativo && !u.pendente)
+    .filter(u => !term || [u.nome, u.cargo, u.depto, u.email].some(v => String(v || '').toLowerCase().includes(term)));
 
-  if (filteredUsers.length === 0) {
-    grid.innerHTML = '<p class="text-muted">Nenhum colaborador encontrado na busca.</p>';
+  if (list.length === 0) {
+    grid.innerHTML = '<p class="text-muted">Nenhum colaborador encontrado.</p>';
     return;
   }
 
   const todayStr = getTodayDateStr();
-  const currentMonthStr = new Date().toISOString().slice(0, 7);
+  const monthStr = todayStr.slice(0, 7);
 
-  filteredUsers.forEach(u => {
-    const initials = u.nome.split(' ').map(n => n[0]).slice(0, 2).join('').toUpperCase();
+  list.forEach(u => {
+    const initials = u.nome.split(' ').filter(Boolean).map(n => n[0]).slice(0, 2).join('').toUpperCase();
     const todayRec = punches.find(p => p.userId === u.id && p.date === todayStr);
-
-    let todayStatusText = 'Sem ponto hoje';
-    let todayBadgeClass = 'badge-neutral';
+    let statusText = 'Sem ponto hoje';
+    let badgeClass = 'badge-neutral';
     if (todayRec && todayRec.punches.length > 0) {
       const last = todayRec.punches[todayRec.punches.length - 1];
-      if (last.type === 'entrada' || last.type === 'retorno') {
-        todayStatusText = `Trabalhando (desde ${last.time})`;
-        todayBadgeClass = 'badge-success';
-      } else if (last.type === 'saida_pontual') {
-        todayStatusText = `Saída: ${last.motivo || 'Intervalo'}`;
-        todayBadgeClass = 'badge-warning';
-      } else if (last.type === 'saida_final') {
-        todayStatusText = `Encerrado (${last.time})`;
-        todayBadgeClass = 'badge-info';
-      }
+      if (last.type === 'entrada' || last.type === 'retorno') { statusText = `Trabalhando (desde ${last.time})`; badgeClass = 'badge-success'; }
+      else if (last.type === 'saida_pontual') { statusText = `Saída: ${last.motivo || 'Intervalo'}`; badgeClass = 'badge-warning'; }
+      else if (last.type === 'saida_final') { statusText = `Encerrado (${last.time})`; badgeClass = 'badge-info'; }
     }
 
-    const monthRecs = punches.filter(p => p.userId === u.id && p.date.startsWith(currentMonthStr));
+    const monthRecs = punches.filter(p => p.userId === u.id && p.date.startsWith(monthStr));
+    const workload = (u.cargaHoraria || 8) * 60;
     let monthMinutes = 0;
-    let balanceMinutes = 0;
-    const dailyWorkload = (u.cargaHoraria || 8) * 60;
-
+    let balance = 0;
     monthRecs.forEach(rec => {
       const mins = calculateMinutesFromRecord(rec);
       monthMinutes += mins;
-      if (rec.punches.some(p => p.type === 'saida_final')) {
-        balanceMinutes += calculateDailyBalance(mins, dailyWorkload);
-      }
+      if (rec.punches.some(p => p.type === 'saida_final')) balance += calculateDailyBalance(mins, workload);
     });
-
-    const pendingCount = justifications.filter(j => j.userId === u.id && j.status === 'Pendente').length;
+    const pending = justifications.filter(j => j.userId === u.id && j.status === 'Pendente').length;
 
     const card = document.createElement('div');
     card.className = 'team-member-card';
     card.innerHTML = `
       <div class="team-member-header">
         <div class="team-member-id">
-          <div class="team-avatar">${initials}</div>
+          <div class="team-avatar">${escapeHTML(initials)}</div>
           <div>
             <div class="team-member-name">${escapeHTML(u.nome)}</div>
-            <div class="team-member-role">${escapeHTML(u.cargo)} • ${escapeHTML(u.depto)}</div>
+            <div class="team-member-role">${escapeHTML(u.cargo || '—')} • ${escapeHTML(u.depto || '—')}</div>
           </div>
         </div>
-        <span class="badge ${todayBadgeClass}">${todayStatusText}</span>
+        <span class="badge ${badgeClass}">${escapeHTML(statusText)}</span>
       </div>
       <div class="team-member-stats">
-        <div class="team-stat-item">
-          <span>Horas Mês</span>
-          <strong>${formatMinutesToHours(monthMinutes).replace('+', '')}</strong>
-        </div>
-        <div class="team-stat-item">
-          <span>Saldo Banco</span>
-          <strong style="color: ${balanceMinutes >= 0 ? 'var(--success)' : 'var(--danger)'};">
-            ${(balanceMinutes >= 0 ? '+' : '') + formatMinutesToHours(balanceMinutes)}
-          </strong>
-        </div>
-        <div class="team-stat-item">
-          <span>Pendências</span>
-          <strong style="color: ${pendingCount > 0 ? 'var(--warning)' : 'var(--text-main)'};">${pendingCount}</strong>
-        </div>
+        <div class="team-stat-item"><span>Horas no mês</span><strong>${formatMinutesToHours(monthMinutes)}</strong></div>
+        <div class="team-stat-item"><span>Saldo</span><strong style="color: ${balance >= 0 ? 'var(--success)' : 'var(--danger)'};">${(balance >= 0 ? '+' : '') + formatMinutesToHours(balance)}</strong></div>
+        <div class="team-stat-item"><span>Pendências</span><strong style="color: ${pending > 0 ? 'var(--warning)' : 'var(--text-main)'};">${pending}</strong></div>
       </div>
       <div class="team-member-footer">
         <small class="text-muted">${monthRecs.length} dia(s) no mês</small>
-        <button class="btn btn-sm btn-primary" onclick="filterTeamHistoryByUser('${u.id}')">📋 Ver Histórico Completo</button>
+        <button class="btn btn-sm btn-primary" onclick="filterTeamHistoryByUser('${u.id}')">📋 Ver histórico</button>
       </div>
     `;
     grid.appendChild(card);
@@ -1284,27 +1390,26 @@ function renderAdmTeamOverview() {
 
 window.filterTeamHistoryByUser = function(userId) {
   const select = document.getElementById('admFilterEmployee');
-  if (select) {
-    select.value = userId;
-    renderAdmTeamPunchTable();
-    select.closest('.content-card').scrollIntoView({ behavior: 'smooth', block: 'start' });
-  }
+  select.value = userId;
+  renderAdmTeamPunchTable();
+  select.closest('.content-card').scrollIntoView({ behavior: 'smooth', block: 'start' });
 };
+
+// Lista de registros do espelho da equipe conforme os filtros (tabela e CSV usam a mesma)
+function getFilteredTeamRecords() {
+  const filterUserId = document.getElementById('admFilterEmployee').value;
+  const filterMonth = document.getElementById('admFilterMonth').value;
+  return punches.filter(p =>
+    (filterUserId === 'all' || p.userId === filterUserId) &&
+    (!filterMonth || p.date.startsWith(filterMonth))
+  );
+}
 
 function renderAdmTeamPunchTable() {
   const tbody = document.getElementById('admTeamPunchTableBody');
-  const filterUserId = document.getElementById('admFilterEmployee').value;
-  const filterMonthEl = document.getElementById('admFilterMonth');
-  const filterMonth = filterMonthEl ? filterMonthEl.value : '';
   tbody.innerHTML = '';
 
-  let list = [...punches];
-  if (filterUserId !== 'all') {
-    list = list.filter(p => p.userId === filterUserId);
-  }
-  if (filterMonth) {
-    list = list.filter(p => p.date.startsWith(filterMonth));
-  }
+  const list = getFilteredTeamRecords();
 
   list.sort((a, b) => b.date.localeCompare(a.date));
 
@@ -1319,28 +1424,19 @@ function renderAdmTeamPunchTable() {
     const dailyStandard = (employee.cargaHoraria || 8) * 60;
     const hasFinished = record.punches.some(p => p.type === 'saida_final');
     const balance = hasFinished ? calculateDailyBalance(totalMinutes, dailyStandard) : 0;
-
-    const pillsHTML = record.punches.map(p => {
-      let icon = '🟢';
-      if (p.type === 'saida_pontual') icon = '🟡';
-      if (p.type === 'retorno') icon = '🔵';
-      if (p.type === 'saida_final') icon = '🔴';
-      const motivoText = p.motivo ? ` (${escapeHTML(p.motivo)})` : '';
-      return `<span class="punch-pill ${p.type}">${icon} ${p.time}${motivoText}</span>`;
-    }).join(' ');
-
+    const pillsHTML = renderPunchPills(record, true);
     const obsHTML = record.observacao ? `<div class="mt-1"><small class="text-muted">Obs: ${escapeHTML(record.observacao)}</small></div>` : '';
 
     const tr = document.createElement('tr');
     tr.innerHTML = `
-      <td><strong>${employee.nome}</strong></td>
+      <td><strong>${escapeHTML(employee.nome)}</strong></td>
       <td>${new Date(record.date + 'T00:00:00').toLocaleDateString('pt-BR')}</td>
       <td><div class="punches-pill-list">${pillsHTML || '<em class="text-muted">Sem batidas</em>'}</div>${obsHTML}</td>
-      <td><strong>${formatMinutesToHours(totalMinutes).replace('+', '')}</strong></td>
+      <td><strong>${formatMinutesToHours(totalMinutes)}</strong></td>
       <td style="color: ${balance >= 0 ? 'var(--success)' : 'var(--danger)'}; font-weight: 600;">
         ${hasFinished ? ((balance >= 0 ? '+' : '') + formatMinutesToHours(balance)) : '--'}
       </td>
-      <td><small class="text-muted">${record.local || 'Local'}</small></td>
+      <td><small class="text-muted">${escapeHTML(record.local || 'Local')}</small></td>
       <td>
         <button class="btn btn-sm btn-outline" onclick="openAdjustModalForRecord('${record.id}')">✏️ Ajustar</button>
       </td>
@@ -1354,17 +1450,14 @@ window.openReviewModal = function(justId) {
   if (!j) return;
 
   pendingJustificationIdToReview = justId;
-  const modal = document.getElementById('justModalOverlay');
-  const title = document.getElementById('modalTitle');
-  const desc = document.getElementById('modalDescription');
-  const feedbackInput = document.getElementById('modalFeedback');
-
-  title.textContent = `Avaliar: ${j.userName}`;
-  desc.innerHTML = `
+  document.getElementById('modalTitle').textContent = `Avaliar: ${getUserName(j.userId)}`;
+  document.getElementById('modalDescription').innerHTML = `
     <strong>Data:</strong> ${new Date(j.date + 'T00:00:00').toLocaleDateString('pt-BR')}<br>
-    <strong>Tipo:</strong> ${j.tipo}<br>
+    <strong>Tipo:</strong> ${escapeHTML(j.tipo)}<br>
     <strong>Horas:</strong> ${j.horas}h<br>
     <strong>Motivo declarado:</strong> <em>"${escapeHTML(j.motivo)}"</em>
+    ${j.anexoNome ? `<br><button type="button" class="btn btn-sm btn-outline mt-1" onclick="openAttachmentModal('${j.id}')">📎 Ver anexo (${escapeHTML(j.anexoNome)})</button>` : ''}
+    ${j.status !== 'Pendente' ? `<br><small class="text-muted">Situação atual: <strong>${escapeHTML(j.status)}</strong>${j.parecer ? ' — "' + escapeHTML(j.parecer) + '"' : ''}</small>` : ''}
   `;
   document.getElementById('modalFeedback').value = '';
   document.getElementById('justModalOverlay').classList.add('active');
@@ -1372,44 +1465,126 @@ window.openReviewModal = function(justId) {
 
 function setupModalActions() {
   const modal = document.getElementById('justModalOverlay');
-  const btnClose = document.getElementById('btnModalClose');
-  const btnApprove = document.getElementById('btnApproveJust');
-  const btnReject = document.getElementById('btnRejectJust');
 
   function closeModal() {
     modal.classList.remove('active');
     pendingJustificationIdToReview = null;
   }
 
-  btnClose.addEventListener('click', closeModal);
-
-  function review(status, defaultParecer) {
+  async function review(status, defaultParecer) {
     if (!pendingJustificationIdToReview) return;
-    const j = justifications.find(item => item.id === pendingJustificationIdToReview);
-    if (j) {
-      j.status = status;
-      j.parecer = document.getElementById('modalFeedback').value.trim() || defaultParecer;
-      saveToStorage(STORAGE_JUSTIFICATIONS, justifications);
+    const parecer = document.getElementById('modalFeedback').value.trim() || defaultParecer;
+    try {
+      const { data: row, error } = await sb.from('justificativas')
+        .update({ status, parecer, avaliado_por: activeUser.id })
+        .eq('id', pendingJustificationIdToReview)
+        .select(anexoDisponivel ? JUST_LIST_COLS : '*').single();
+      if (error) throw error;
+      const updated = justFromRow(row);
+      justifications = justifications.map(j => j.id === updated.id ? updated : j);
       alert(status === 'Aprovada' ? '✅ Justificativa APROVADA!' : 'Justificativa REJEITADA.');
       closeModal();
-      renderAdmDashboard();
-      renderUserJustifications();
-      renderStats();
-      renderCharts();
+      renderAll();
+    } catch (err) {
+      alert('⚠️ Não foi possível salvar o parecer: ' + friendlyError(err));
     }
   }
 
-  btnApprove.addEventListener('click', () => review('Aprovada', 'Aprovado pelo gestor.'));
-  btnReject.addEventListener('click', () => review('Rejeitada', 'Não atende aos critérios.'));
+  document.getElementById('btnModalClose').addEventListener('click', closeModal);
+  document.getElementById('btnApproveJust').addEventListener('click', () => review('Aprovada', 'Aprovado pelo gestor.'));
+  document.getElementById('btnRejectJust').addEventListener('click', () => review('Rejeitada', 'Não atende aos critérios.'));
 }
 
 /* ==========================================================================
-   13. Painel de Configurações, Backup e Exportação
+   15. Configurações: Pré-cadastro, Equipe, Backup e Importação
    ========================================================================== */
+let editingUser = null; // { kind: 'perfil' | 'pre', key }
+
+function resetUserForm() {
+  editingUser = null;
+  document.getElementById('userRegistrationForm').reset();
+  document.getElementById('regEmail').disabled = false;
+  document.getElementById('regFormTitle').textContent = '➕ Pré-cadastrar Colaborador ou Gestor';
+  document.getElementById('btnSaveUser').textContent = '💾 Salvar Pré-cadastro';
+  document.getElementById('btnCancelUserEdit').style.display = 'none';
+}
+
+window.editUser = function(kind, key) {
+  const u = kind === 'perfil'
+    ? users.find(item => item.id === key)
+    : preCadastros.find(item => item.email === key);
+  if (!u) return;
+  editingUser = { kind, key };
+  document.getElementById('regNome').value = u.nome;
+  document.getElementById('regEmail').value = u.email;
+  document.getElementById('regEmail').disabled = true;
+  document.getElementById('regCargo').value = u.cargo || '';
+  document.getElementById('regDepto').value = u.depto || '';
+  document.getElementById('regPerfil').value = u.perfil;
+  document.getElementById('regCarga').value = kind === 'perfil' ? u.cargaHoraria : u.carga_horaria;
+  document.getElementById('regFormTitle').textContent = `✏️ Editando: ${u.nome}`;
+  document.getElementById('btnSaveUser').textContent = '💾 Atualizar Usuário';
+  document.getElementById('btnCancelUserEdit').style.display = 'inline-flex';
+  document.getElementById('userRegistrationForm').scrollIntoView({ behavior: 'smooth' });
+};
+
+window.toggleUserActive = async function(userId) {
+  const u = users.find(item => item.id === userId);
+  if (!u) return;
+  const action = u.ativo ? 'desativar' : 'reativar';
+  const extra = u.ativo ? '\n\nA pessoa não conseguirá mais entrar nem bater ponto. O histórico é preservado.' : '';
+  if (!confirm(`Deseja ${action} "${u.nome}"?${extra}`)) return;
+  const { error } = await sb.from('perfis').update({ ativo: !u.ativo, pendente: false }).eq('id', userId);
+  if (error) {
+    alert('⚠️ ' + friendlyError(error));
+    return;
+  }
+  await loadAllData();
+  renderAll();
+};
+
+window.approveUser = async function(userId) {
+  const u = users.find(item => item.id === userId);
+  if (!u) return;
+  if (!confirm(`Aprovar o acesso de "${u.nome}" (${u.email}) como colaborador?\n\nDepois você pode ajustar cargo, departamento e carga horária em "Editar".`)) return;
+  const { error } = await sb.from('perfis').update({ ativo: true, pendente: false }).eq('id', userId);
+  if (error) {
+    alert('⚠️ ' + friendlyError(error));
+    return;
+  }
+  await loadAllData();
+  renderAll();
+};
+
+window.rejectUser = async function(userId) {
+  const u = users.find(item => item.id === userId);
+  if (!u) return;
+  if (!confirm(`Recusar o cadastro de "${u.nome}" (${u.email})?\n\nA pessoa não conseguirá entrar. Se mudar de ideia, use "Reativar".`)) return;
+  const { error } = await sb.from('perfis').update({ ativo: false, pendente: false }).eq('id', userId);
+  if (error) {
+    alert('⚠️ ' + friendlyError(error));
+    return;
+  }
+  await loadAllData();
+  renderAll();
+};
+
+window.cancelPreCadastro = async function(email) {
+  if (!confirm(`Cancelar o pré-cadastro de ${email}?`)) return;
+  const { error } = await sb.from('pre_cadastros').delete().eq('email', email);
+  if (error) {
+    alert('⚠️ ' + friendlyError(error));
+    return;
+  }
+  preCadastros = preCadastros.filter(p => p.email !== email);
+  renderRegisteredUsersTable();
+};
+
 function setupSettingsAndBackup() {
-  // Cadastro de novo colaborador / gestor
   const regForm = document.getElementById('userRegistrationForm');
-  regForm.addEventListener('submit', (e) => {
+  document.getElementById('btnCancelUserEdit').addEventListener('click', resetUserForm);
+
+  regForm.addEventListener('submit', async (e) => {
     e.preventDefault();
     const nome = document.getElementById('regNome').value.trim();
     const email = document.getElementById('regEmail').value.trim().toLowerCase();
@@ -1417,217 +1592,240 @@ function setupSettingsAndBackup() {
     const depto = document.getElementById('regDepto').value.trim();
     const perfil = document.getElementById('regPerfil').value;
     const carga = parseFloat(document.getElementById('regCarga').value) || 8;
-    const pin = document.getElementById('regPin').value.trim() || '1234';
 
     if (!nome || !email || !cargo || !depto) {
       alert('Preencha todos os campos obrigatórios.');
       return;
     }
 
-    if (users.some(u => u.email.toLowerCase() === email.toLowerCase())) {
-      alert('Já existe um colaborador cadastrado com este e-mail.');
-      return;
+    const fields = { nome, cargo, depto, perfil, carga_horaria: carga };
+    const btn = document.getElementById('btnSaveUser');
+    btn.disabled = true;
+    try {
+      if (editingUser && editingUser.kind === 'perfil') {
+        const { error } = await sb.from('perfis').update(fields).eq('id', editingUser.key);
+        if (error) throw error;
+        alert(`✅ Dados de "${nome}" atualizados!`);
+      } else if (editingUser && editingUser.kind === 'pre') {
+        const { error } = await sb.from('pre_cadastros').update(fields).eq('email', editingUser.key);
+        if (error) throw error;
+        alert(`✅ Pré-cadastro de "${nome}" atualizado!`);
+      } else {
+        if (users.some(u => u.email.toLowerCase() === email)) {
+          alert('Já existe um usuário com este e-mail. Use o botão "Editar" na lista abaixo.');
+          return;
+        }
+        const { error } = await sb.from('pre_cadastros').insert({ email, ...fields });
+        if (error) {
+          if (error.code === '23505') throw new Error('Este e-mail já está pré-cadastrado.');
+          throw error;
+        }
+        alert(`✅ "${nome}" pré-cadastrado como ${perfil.toUpperCase()}!\n\nAgora peça para a pessoa abrir o app, tocar em "Primeiro acesso? Criar conta" e usar o e-mail ${email}.`);
+      }
+      resetUserForm();
+      await loadAllData();
+      applyUserProfile();
+    } catch (err) {
+      alert('⚠️ ' + friendlyError(err));
+    } finally {
+      btn.disabled = false;
     }
-
-    const newUser = {
-      id: 'usr-' + Math.random().toString(36).substr(2, 9),
-      nome,
-      email,
-      cargo,
-      depto,
-      perfil,
-      cargaHoraria: carga,
-      pin
-    };
-
-    users.push(newUser);
-    saveToStorage(STORAGE_USERS, users);
-
-    alert(`✅ Usuário "${nome}" cadastrado com sucesso como ${perfil.toUpperCase()}!`);
-    regForm.reset();
-    document.getElementById('regPin').value = '1234';
-    setupUserSelector();
-    renderRegisteredUsersTable();
-    renderAdmDashboard();
   });
 
-  // Tolerância diária configurável
-  const tolInput = document.getElementById('settingTolerancia');
+  // Tolerância diária (vale para toda a equipe)
   const tolForm = document.getElementById('toleranceSettingsForm');
-  if (tolInput && tolForm) {
-    tolInput.value = appSettings.toleranciaMinutos ?? 10;
-    tolForm.addEventListener('submit', (e) => {
-      e.preventDefault();
-      appSettings.toleranciaMinutos = Math.max(0, parseInt(tolInput.value, 10) || 0);
-      saveToStorage(STORAGE_SETTINGS, appSettings);
-      alert(`✅ Tolerância diária definida para ${appSettings.toleranciaMinutos} minutos!`);
-      renderStats();
-      renderHistoryTable();
-      renderAdmDashboard();
-    });
-  }
+  tolForm.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const val = parseInt(document.getElementById('settingTolerancia').value, 10);
+    if (isNaN(val) || val < 0 || val > 60) {
+      alert('Informe uma tolerância entre 0 e 60 minutos.');
+      return;
+    }
+    const btn = tolForm.querySelector('button[type=submit]');
+    btn.disabled = true;
+    try {
+      const { data, error } = await sb.from('configuracoes')
+        .update({ tolerancia_minutos: val, atualizado_em: new Date().toISOString() })
+        .eq('id', 1).select().maybeSingle();
+      if (error) throw error;
+      if (!data) throw new Error('O banco de dados ainda não foi atualizado para a versão 3.1. Rode o arquivo supabase/schema.sql no Supabase.');
+      appSettings.toleranciaMinutos = val;
+      alert(`✅ Tolerância de ${val} minuto(s) salva para toda a equipe.`);
+      renderAll();
+    } catch (err) {
+      alert('⚠️ ' + friendlyError(err));
+    } finally {
+      btn.disabled = false;
+    }
+  });
 
-  // Sincronização em Nuvem Opcional (Supabase REST)
-  const cloudUrlInput = document.getElementById('cloudSupabaseUrl');
-  const cloudKeyInput = document.getElementById('cloudSupabaseKey');
-  const cloudForm = document.getElementById('cloudSyncForm');
-  if (cloudForm && cloudUrlInput && cloudKeyInput) {
-    cloudUrlInput.value = appSettings.supabaseUrl || '';
-    cloudKeyInput.value = appSettings.supabaseKey || '';
-
-    cloudForm.addEventListener('submit', (e) => {
-      e.preventDefault();
-      appSettings.supabaseUrl = cloudUrlInput.value.trim().replace(/\/$/, '');
-      appSettings.supabaseKey = cloudKeyInput.value.trim();
-      saveToStorage(STORAGE_SETTINGS, appSettings);
-      alert('✅ Credenciais de nuvem salvas localmente!');
-    });
-
-    document.getElementById('btnCloudPush').addEventListener('click', async () => {
-      if (!appSettings.supabaseUrl || !appSettings.supabaseKey) {
-        alert('Preencha e salve a URL do Projeto e a Anon Key do Supabase primeiro.');
-        return;
-      }
-      try {
-        const res = await fetch(`${appSettings.supabaseUrl}/rest/v1/ponto_sync`, {
-          method: 'POST',
-          headers: {
-            'apikey': appSettings.supabaseKey,
-            'Authorization': `Bearer ${appSettings.supabaseKey}`,
-            'Content-Type': 'application/json',
-            'Prefer': 'resolution=merge-duplicates'
-          },
-          body: JSON.stringify({
-            id: 'empresa-principal',
-            payload: { users, punches, justifications, appSettings },
-            updated_at: new Date().toISOString()
-          })
-        });
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        alert('☁️ Dados enviados para o Supabase com sucesso!');
-      } catch (err) {
-        alert(`Erro ao enviar para nuvem (${err.message}). Verifique se a tabela "ponto_sync" (id text primary key, payload jsonb, updated_at timestamptz) existe no Supabase.`);
-      }
-    });
-
-    document.getElementById('btnCloudPull').addEventListener('click', async () => {
-      if (!appSettings.supabaseUrl || !appSettings.supabaseKey) {
-        alert('Preencha e salve a URL do Projeto e a Anon Key do Supabase primeiro.');
-        return;
-      }
-      try {
-        const res = await fetch(`${appSettings.supabaseUrl}/rest/v1/ponto_sync?id=eq.empresa-principal&select=payload`, {
-          headers: {
-            'apikey': appSettings.supabaseKey,
-            'Authorization': `Bearer ${appSettings.supabaseKey}`
-          }
-        });
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        const rows = await res.json();
-        if (rows && rows[0] && rows[0].payload) {
-          const data = rows[0].payload;
-          users = data.users || users;
-          punches = data.punches || punches;
-          justifications = data.justifications || justifications;
-          saveToStorage(STORAGE_USERS, users);
-          saveToStorage(STORAGE_PUNCHES, punches);
-          saveToStorage(STORAGE_JUSTIFICATIONS, justifications);
-          alert('⬇️ Dados baixados e sincronizados com sucesso!');
-          location.reload();
-        } else {
-          alert('Nenhum dado encontrado na nuvem ainda.');
-        }
-      } catch (err) {
-        alert(`Erro ao baixar da nuvem (${err.message}).`);
-      }
-    });
-  }
-
-  // Exportar Backup JSON
+  // Exportar Backup JSON (cópia de segurança de tudo que o gestor vê)
   document.getElementById('btnExportBackup').addEventListener('click', () => {
     const fullBackup = {
       app: 'PontoFacil',
-      version: '2.0',
+      version: '3.0',
       exportedAt: new Date().toISOString(),
       users: users,
+      preCadastros: preCadastros,
       punches: punches,
-      justifications: justifications
+      justifications: justifications.map(j => ({ ...j, userName: getUserName(j.userId) }))
     };
-
-    const dataStr = 'data:text/json;charset=utf-8,' + encodeURIComponent(JSON.stringify(fullBackup, null, 2));
-    const downloadAnchor = document.createElement('a');
-    downloadAnchor.setAttribute('href', dataStr);
-    downloadAnchor.setAttribute('download', `backup_ponto_${getTodayDateStr()}.json`);
-    document.body.appendChild(downloadAnchor);
-    downloadAnchor.click();
-    downloadAnchor.remove();
+    downloadFile(`backup_ponto_${getTodayDateStr()}.json`, JSON.stringify(fullBackup, null, 2), 'application/json');
   });
 
-  // Importar Backup JSON
+  // Importar dados da versão antiga (arquivo JSON ou localStorage deste navegador)
   const fileInput = document.getElementById('fileImportBackup');
   document.getElementById('btnTriggerImport').addEventListener('click', () => fileInput.click());
 
   fileInput.addEventListener('change', (e) => {
     const file = e.target.files[0];
     if (!file) return;
-
     const reader = new FileReader();
     reader.onload = (event) => {
       try {
         const imported = JSON.parse(event.target.result);
-        if (imported.users && imported.punches) {
-          if (confirm('Deseja restaurar os dados deste backup? Os dados atuais serão substituídos com segurança.')) {
-            users = imported.users;
-            punches = imported.punches;
-            justifications = imported.justifications || [];
-            saveToStorage(STORAGE_USERS, users);
-            saveToStorage(STORAGE_PUNCHES, punches);
-            saveToStorage(STORAGE_JUSTIFICATIONS, justifications);
-
-            activeUser = users[0];
-            localStorage.setItem(STORAGE_ACTIVE_USER_ID, activeUser.id);
-            alert('✅ Dados restaurados com sucesso!');
-            location.reload();
-          }
-        } else {
-          alert('Arquivo de backup inválido.');
-        }
+        importLegacyData(imported.users, imported.punches, imported.justifications);
       } catch (err) {
         alert('Erro ao ler o arquivo JSON: ' + err.message);
       }
+      fileInput.value = '';
     };
     reader.readAsText(file);
   });
 
+  document.getElementById('btnImportLocal').addEventListener('click', () => {
+    try {
+      const oldUsers = JSON.parse(localStorage.getItem('ponto_users') || 'null');
+      const oldPunches = JSON.parse(localStorage.getItem('ponto_records') || 'null');
+      const oldJust = JSON.parse(localStorage.getItem('ponto_justifications') || 'null');
+      if (!oldUsers || !oldPunches) {
+        alert('Não há dados da versão antiga salvos neste navegador.');
+        return;
+      }
+      importLegacyData(oldUsers, oldPunches, oldJust);
+    } catch (err) {
+      alert('Erro ao ler os dados deste navegador: ' + err.message);
+    }
+  });
+
   // Exportar Relatório em CSV (Excel)
-  const btnCsv = document.getElementById('btnAdmExportCsv');
-  if (btnCsv) {
-    btnCsv.addEventListener('click', () => {
-      let csvContent = 'data:text/csv;charset=utf-8,\uFEFF';
-      csvContent += 'Colaborador;Data;Batidas;Total Trabalhado;Saldo;GPS/Localizacao\n';
+  document.getElementById('btnAdmExportCsv').addEventListener('click', () => {
+    const csvCell = v => `"${String(v ?? '').replace(/"/g, '""')}"`;
+    let csv = '﻿Colaborador;Data;Batidas;Total Trabalhado;Saldo;GPS/Localizacao\n';
 
-      punches.forEach(record => {
-        const u = users.find(usr => usr.id === record.userId) || { nome: 'Desconhecido' };
-        const total = calculateMinutesFromRecord(record);
-        const dailyStandard = (u.cargaHoraria || 8) * 60;
-        const balance = record.punches.some(p => p.type === 'saida_final') ? calculateDailyBalance(total, dailyStandard) : 0;
-        const batidasStr = record.punches.map(p => `${p.time} (${p.label})`).join(' | ');
+    const list = getFilteredTeamRecords().sort((a, b) => a.date.localeCompare(b.date));
 
-        csvContent += `"${u.nome}";"${record.date}";"${batidasStr}";"${formatMinutesToHours(total).replace('+', '')}";"${formatMinutesToHours(balance)}";"${record.local || ''}"\n`;
-      });
-
-      const encodedUri = encodeURI(csvContent);
-      const link = document.createElement('a');
-      link.setAttribute('href', encodedUri);
-      link.setAttribute('download', `relatorio_ponto_${getTodayDateStr()}.csv`);
-      document.body.appendChild(link);
-      link.click();
-      link.remove();
+    list.forEach(record => {
+      const u = users.find(usr => usr.id === record.userId) || { nome: 'Desconhecido', cargaHoraria: 8 };
+      const total = calculateMinutesFromRecord(record);
+      const dailyStandard = (u.cargaHoraria || 8) * 60;
+      const balance = record.punches.some(p => p.type === 'saida_final') ? calculateDailyBalance(total, dailyStandard) : 0;
+      const batidasStr = record.punches.map(p => `${p.time} (${p.label}${p.motivo ? ': ' + p.motivo : ''})`).join(' | ');
+      csv += [u.nome, record.date, batidasStr, formatMinutesToHours(total), formatMinutesToHours(balance), record.local || '']
+        .map(csvCell).join(';') + '\n';
     });
+
+    downloadFile(`relatorio_ponto_${getTodayDateStr()}.csv`, csv, 'text/csv;charset=utf-8');
+  });
+}
+
+function downloadFile(filename, content, type) {
+  const blob = new Blob([content], { type });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+/**
+ * Importa marcações e justificativas da versão antiga (dados locais).
+ * As pessoas são ligadas pelo e-mail; dias que já existem na nuvem são mantidos.
+ */
+async function importLegacyData(oldUsers, oldPunches, oldJust) {
+  if (!Array.isArray(oldUsers) || !Array.isArray(oldPunches)) {
+    alert('Arquivo de backup inválido.');
+    return;
+  }
+
+  const idMap = {};
+  const semConta = [];
+  oldUsers.forEach(ou => {
+    const match = users.find(u => u.email.toLowerCase() === String(ou.email || '').toLowerCase());
+    if (match) idMap[ou.id] = match.id;
+    else semConta.push(`${ou.nome} <${ou.email}>`);
+  });
+
+  const records = [];
+  let jaExistiam = 0;
+  oldPunches.forEach(p => {
+    const userId = idMap[p.userId];
+    if (!userId) return;
+    let batidas = p.punches;
+    if (!Array.isArray(batidas)) { // formato v1 (entrada/intervalo/retorno/saida)
+      batidas = [];
+      if (p.entrada) batidas.push({ time: p.entrada, type: 'entrada', label: 'Entrada' });
+      if (p.intervalo) batidas.push({ time: p.intervalo, type: 'saida_pontual', label: 'Saída Almoço', motivo: 'Almoço' });
+      if (p.retorno) batidas.push({ time: p.retorno, type: 'retorno', label: 'Retorno' });
+      if (p.saida) batidas.push({ time: p.saida, type: 'saida_final', label: 'Saída Final' });
+    }
+    if (punches.some(r => r.userId === userId && r.date === p.date) || records.some(r => r.user_id === userId && r.data === p.date)) {
+      jaExistiam++;
+      return;
+    }
+    records.push({ user_id: userId, data: p.date, batidas, local: p.local || null, observacao: p.observacao || '', ajustes: p.ajustes || [] });
+  });
+
+  // Justificativas iguais (mesma pessoa, data, tipo e motivo) não são importadas de novo
+  const sameJust = (a, b) => a.user_id === b.user_id && a.data === b.data && a.tipo === b.tipo && a.motivo === b.motivo;
+  const existingJust = justifications.map(j => ({ user_id: j.userId, data: j.date, tipo: j.tipo, motivo: j.motivo }));
+  const justRows = (Array.isArray(oldJust) ? oldJust : [])
+    .filter(j => idMap[j.userId])
+    .filter(j => {
+      const key = { user_id: idMap[j.userId], data: j.date, tipo: j.tipo, motivo: j.motivo || '' };
+      if (existingJust.some(e => sameJust(e, key))) { jaExistiam++; return false; }
+      existingJust.push(key);
+      return true;
+    })
+    .map(j => ({
+      user_id: idMap[j.userId], data: j.date, tipo: j.tipo, horas: Number(j.horas) || 8,
+      motivo: j.motivo || '', status: ['Pendente', 'Aprovada', 'Rejeitada'].includes(j.status) ? j.status : 'Pendente',
+      parecer: j.parecer || ''
+    }));
+
+  const resumo = `Serão importados:\n• ${records.length} dia(s) de ponto\n• ${justRows.length} justificativa(s)\n` +
+    (jaExistiam ? `\n${jaExistiam} item(ns) já existem na nuvem e não serão duplicados.` : '') +
+    (semConta.length ? `\n\nSem conta/pré-cadastro (ignorados):\n${semConta.join('\n')}` : '');
+
+  if (records.length === 0 && justRows.length === 0) {
+    alert('Nada para importar.\n\n' + resumo);
+    return;
+  }
+  if (!confirm(resumo + '\n\nContinuar?')) return;
+
+  try {
+    for (let i = 0; i < records.length; i += 500) {
+      const { error } = await sb.from('registros_ponto').insert(records.slice(i, i + 500));
+      if (error) throw error;
+    }
+    for (let i = 0; i < justRows.length; i += 500) {
+      const { error } = await sb.from('justificativas').insert(justRows.slice(i, i + 500));
+      if (error) throw error;
+    }
+    await loadAllData();
+    renderAll();
+    alert('✅ Dados importados com sucesso!');
+  } catch (err) {
+    alert('⚠️ Erro na importação: ' + friendlyError(err));
   }
 }
 
 function renderRegisteredUsersTable() {
+  const tolInput = document.getElementById('settingTolerancia');
+  if (tolInput && document.activeElement !== tolInput) tolInput.value = appSettings.toleranciaMinutos;
   const tbody = document.getElementById('registeredUsersTableBody');
   tbody.innerHTML = '';
 
@@ -1654,37 +1852,34 @@ function renderRegisteredUsersTable() {
       <td>${escapeHTML(u.depto) || '<span class="text-muted">—</span>'}</td>
       <td>${perfilBadge(u.perfil)}</td>
       <td>${u.cargaHoraria}h / dia</td>
-      <td><code>${escapeHTML(u.pin || '1234')}</code></td>
-      <td>
-        ${users.length > 1 ? `<button class="btn btn-sm btn-outline" onclick="deleteUser('${u.id}')" title="Excluir">🗑️ Excluir</button>` : '<span class="text-muted">Principal</span>'}
+      <td>${situacao}</td>
+      <td class="actions-cell">${acoes}</td>
+    `;
+    tbody.appendChild(tr);
+  });
+
+  preCadastros.forEach(p => {
+    const tr = document.createElement('tr');
+    const emailAttr = escapeHTML(p.email).replace(/'/g, '');
+    tr.innerHTML = `
+      <td><strong>${escapeHTML(p.nome)}</strong></td>
+      <td>${escapeHTML(p.email)}</td>
+      <td>${escapeHTML(p.cargo)}</td>
+      <td>${escapeHTML(p.depto)}</td>
+      <td>${perfilBadge(p.perfil)}</td>
+      <td>${Number(p.carga_horaria)}h / dia</td>
+      <td><span class="badge badge-neutral">Aguardando 1º acesso</span></td>
+      <td class="actions-cell">
+        <button class="btn btn-sm btn-outline" onclick="editUser('pre', '${emailAttr}')">✏️ Editar</button>
+        <button class="btn btn-sm btn-outline" onclick="cancelPreCadastro('${emailAttr}')">🗑️ Cancelar</button>
       </td>
     `;
     tbody.appendChild(tr);
   });
 }
 
-window.deleteUser = function(userId) {
-  if (users.length <= 1) {
-    alert('Não é possível remover o único usuário do sistema.');
-    return;
-  }
-  const u = users.find(item => item.id === userId);
-  if (confirm(`Deseja remover "${u.nome}"? O histórico de ponto será preservado.`)) {
-    users = users.filter(item => item.id !== userId);
-    saveToStorage(STORAGE_USERS, users);
-    if (activeUser.id === userId) {
-      activeUser = users[0];
-      localStorage.setItem(STORAGE_ACTIVE_USER_ID, activeUser.id);
-      applyUserProfile();
-    }
-    setupUserSelector();
-    renderRegisteredUsersTable();
-    renderAdmDashboard();
-  }
-};
-
 /* ==========================================================================
-   14. Gráficos (Chart.js)
+   16. Gráficos (Chart.js)
    ========================================================================== */
 function renderCharts() {
   if (typeof Chart === 'undefined') return;
@@ -1765,14 +1960,11 @@ function renderCharts() {
 }
 
 /* ==========================================================================
-   15. Navegação e Inicialização
+   17. Navegação e Inicialização
    ========================================================================== */
 function setupTabs() {
   document.querySelectorAll('.nav-btn, .bottom-nav-item').forEach(btn => {
-    btn.addEventListener('click', () => {
-      const target = btn.getAttribute('data-tab');
-      switchTab(target);
-    });
+    btn.addEventListener('click', () => switchTab(btn.getAttribute('data-tab')));
   });
 
   const toggle = document.getElementById('menuToggle');
@@ -1791,27 +1983,23 @@ function switchTab(tabId) {
     sec.classList.toggle('active', sec.id === tabId);
   });
 
-  if (tabId === 'tab-graficos') setTimeout(renderCharts, 100);
+  if (tabId === 'tab-graficos' && activeUser) setTimeout(renderCharts, 100);
   document.getElementById('sidebar').classList.remove('open');
 }
 
 document.addEventListener('DOMContentLoaded', () => {
-  // Exibe versão no rodapé da sidebar
   const sysTag = document.querySelector('.system-tag');
-  if (sysTag) sysTag.innerHTML = `<strong>${APP_VERSION}</strong><br>PWA • Funciona Offline`;
+  if (sysTag) sysTag.innerHTML = `<strong>${APP_VERSION}</strong><br>PWA • Dados na nuvem`;
 
-  initDefaultData();
   registerServiceWorker();
-  initGeolocation();
-  startClock();
-  setupAuthSystem();
+  setupAuthForms();
   setupTabs();
   setupQuickExitModal();
   setupAdjustModal();
   setupJustificationForm();
-  setupAttachmentModal();
   setupModalActions();
   setupSettingsAndBackup();
+  setupAttachmentModal();
 
   // Batidas Rápidas
   document.getElementById('btnPunchEntrada').addEventListener('click', () => addPunch('entrada', 'Entrada'));
@@ -1832,8 +2020,9 @@ document.addEventListener('DOMContentLoaded', () => {
     document.getElementById('admFilterMonth').value = '';
     renderAdmTeamPunchTable();
   });
-  document.getElementById('admSearchEmployee').addEventListener('input', renderAdmTeamOverview);
   document.getElementById('admFilterJustStatus').addEventListener('change', renderAdmJustificationsTable);
+  document.getElementById('admSearchEmployee').addEventListener('input', renderAdmTeamOverview);
+  document.getElementById('btnGoToApprovals').addEventListener('click', () => switchTab('tab-configuracoes'));
   document.getElementById('btnPrintReport').addEventListener('click', () => window.print());
 
   initSupabase();
