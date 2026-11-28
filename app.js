@@ -15,9 +15,11 @@ const STORAGE_JUSTIFICATIONS = 'ponto_justifications';
 const STORAGE_ACTIVE_USER_ID = 'ponto_active_user_id';
 const STORAGE_SETTINGS = 'ponto_settings';
 
-// Variáveis de estado global
-let users = [];
-let punches = [];
+// Variáveis de estado (cópia local dos dados que o usuário logado pode ver)
+let sb = null;              // cliente Supabase
+let users = [];             // perfis (colaborador vê só o próprio; gestor vê todos)
+let preCadastros = [];      // e-mails autorizados que ainda não criaram conta (só gestor)
+let punches = [];           // registros de ponto por dia
 let justifications = [];
 let appSettings = { toleranciaMinutos: 10, supabaseUrl: '', supabaseKey: '' };
 let activeUser = null;
@@ -157,21 +159,38 @@ function initDefaultData() {
   }
 }
 
-function saveToStorage(key, data) {
-  localStorage.setItem(key, JSON.stringify(data));
+function recordFromRow(r) {
+  return {
+    id: r.id, userId: r.user_id, date: r.data, punches: r.batidas || [],
+    local: r.local, observacao: r.observacao || '', ajustes: r.ajustes || []
+  };
 }
 
-function getFormattedDateOffset(offsetDays) {
-  const d = new Date();
-  d.setDate(d.getDate() + offsetDays);
-  return d.toISOString().split('T')[0];
+function recordToRow(rec) {
+  return {
+    user_id: rec.userId, data: rec.date, batidas: rec.punches,
+    local: rec.local, observacao: rec.observacao || '', ajustes: rec.ajustes || []
+  };
+}
+
+function justFromRow(r) {
+  return {
+    id: r.id, userId: r.user_id, createdAt: new Date(r.criado_em).toLocaleDateString('pt-BR'),
+    date: r.data, tipo: r.tipo, horas: Number(r.horas), motivo: r.motivo,
+    status: r.status, parecer: r.parecer || ''
+  };
+}
+
+function getUserName(userId) {
+  const u = users.find(item => item.id === userId);
+  return u ? u.nome : 'Colaborador';
 }
 
 /* ==========================================================================
    2. Service Worker e PWA no Celular
    ========================================================================== */
 function registerServiceWorker() {
-  if ('serviceWorker' in navigator) {
+  if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
     window.addEventListener('load', () => {
       navigator.serviceWorker.register('./sw.js')
         .then(reg => console.log('PWA Service Worker Ativo:', reg.scope))
@@ -250,6 +269,8 @@ function startClock() {
 
   update();
   setInterval(update, 1000);
+  // Atualiza "Trabalhado Hoje" a cada minuto enquanto o expediente está em andamento
+  setInterval(() => { if (activeUser) renderStats(); }, 60000);
 }
 
 /* ==========================================================================
@@ -322,7 +343,7 @@ function applyUserProfile() {
   const roleBadge = document.getElementById('userRoleBadge');
   const welcome = document.getElementById('welcomeGreeting');
 
-  const initials = activeUser.nome.split(' ').map(n => n[0]).slice(0, 2).join('').toUpperCase();
+  const initials = activeUser.nome.split(' ').filter(Boolean).map(n => n[0]).slice(0, 2).join('').toUpperCase();
   avatar.textContent = initials;
   if (sidebarName) sidebarName.textContent = activeUser.nome;
   roleBadge.textContent = activeUser.perfil === 'gestor' ? 'Gestor (ADM)' : 'Colaborador';
@@ -390,8 +411,9 @@ function checkOpenPastPunches() {
 /* ==========================================================================
    6. Motor de Batidas Flexíveis (Suporte a N Saídas Pontuais)
    ========================================================================== */
-function getTodayDateStr() {
-  return new Date().toISOString().split('T')[0];
+// Data AAAA-MM-DD no fuso horário local do aparelho
+function toLocalDateStr(d) {
+  return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
 }
 
 function getTodayPunchRecord(userId) {
@@ -420,6 +442,8 @@ function getCurrentTimeStr() {
   const now = new Date();
   return String(now.getHours()).padStart(2, '0') + ':' + String(now.getMinutes()).padStart(2, '0');
 }
+
+let punchInProgress = false;
 
 function updatePunchButtonsState() {
   const record = getTodayPunchRecord(activeUser.id);
@@ -594,7 +618,7 @@ function renderStats() {
   const todayMinutes = calculateMinutesFromRecord(todayRecord);
   document.getElementById('statTodayHours').textContent = formatMinutesToHours(todayMinutes).replace('+', '');
 
-  const currentMonthStr = new Date().toISOString().slice(0, 7);
+  const currentMonthStr = getTodayDateStr().slice(0, 7);
   const userPunchesMonth = punches.filter(p => p.userId === activeUser.id && p.date.startsWith(currentMonthStr));
 
   let monthMinutes = 0;
@@ -619,8 +643,8 @@ function renderStats() {
     monthMinutes += (j.horas || activeUser.cargaHoraria || 8) * 60;
   });
 
-  document.getElementById('statMonthHours').textContent = formatMinutesToHours(monthMinutes).replace('+', '');
-  
+  document.getElementById('statMonthHours').textContent = formatMinutesToHours(monthMinutes);
+
   const balanceEl = document.getElementById('statBalanceHours');
   balanceEl.textContent = (balanceMinutes >= 0 ? '+' : '') + formatMinutesToHours(balanceMinutes);
   balanceEl.style.color = balanceMinutes >= 0 ? 'var(--success)' : 'var(--danger)';
@@ -632,6 +656,13 @@ function renderStats() {
 /* ==========================================================================
    8. Histórico do Colaborador (Com Botão de Ajuste e Detalhes)
    ========================================================================== */
+function renderPunchPills(record, withMotivo) {
+  return record.punches.map(p => {
+    const motivoText = withMotivo && p.motivo ? ` (${escapeHTML(p.motivo)})` : '';
+    return `<span class="punch-pill ${escapeHTML(p.type)}">${punchIcon(p.type)} ${escapeHTML(p.time)}${motivoText}</span>`;
+  }).join(' ');
+}
+
 function renderHistoryTable() {
   const tbody = document.getElementById('historyTableBody');
   const monthFilter = document.getElementById('historyMonthFilter').value;
@@ -643,7 +674,7 @@ function renderHistoryTable() {
     userPunches = userPunches.filter(p => p.date.startsWith(monthFilter));
   }
 
-  userPunches.sort((a, b) => new Date(b.date) - new Date(a.date));
+  userPunches.sort((a, b) => b.date.localeCompare(a.date));
 
   if (userPunches.length === 0) {
     tbody.innerHTML = '<tr><td colspan="8" style="text-align: center; color: var(--text-muted); padding: 18px;">Nenhum registro encontrado no período selecionado.</td></tr>';
@@ -939,7 +970,7 @@ function setupJustificationForm() {
   const form = document.getElementById('justificativaForm');
   document.getElementById('justData').max = getTodayDateStr();
 
-  form.addEventListener('submit', (e) => {
+  form.addEventListener('submit', async (e) => {
     e.preventDefault();
     const data = document.getElementById('justData').value;
     const tipo = document.getElementById('justTipo').value;
@@ -1017,7 +1048,7 @@ function renderUserJustifications() {
     tr.innerHTML = `
       <td>${j.createdAt}</td>
       <td>${new Date(j.date + 'T00:00:00').toLocaleDateString('pt-BR')}</td>
-      <td><strong>${j.tipo}</strong></td>
+      <td><strong>${escapeHTML(j.tipo)}</strong></td>
       <td>${escapeHTML(j.motivo)}</td>
       <td>${j.horas}h</td>
       <td>${anexoHtml}</td>
@@ -1084,7 +1115,7 @@ function renderAdmDashboard() {
   const pendingJust = justifications.filter(j => j.status === 'Pendente');
   document.getElementById('statAdmPendingJust').textContent = pendingJust.length;
 
-  const currentMonth = new Date().toISOString().slice(0, 7);
+  const currentMonth = getTodayDateStr().slice(0, 7);
   let totalTeamMinutes = 0;
   punches.filter(p => p.date.startsWith(currentMonth)).forEach(p => {
     totalTeamMinutes += calculateMinutesFromRecord(p);
@@ -1104,10 +1135,10 @@ function renderAdmDashboard() {
   users.forEach(u => {
     const opt = document.createElement('option');
     opt.value = u.id;
-    opt.textContent = `${u.nome} (${u.cargo})`;
+    opt.textContent = `${u.nome}${u.cargo ? ' (' + u.cargo + ')' : ''}`;
     selectFilter.appendChild(opt);
   });
-  selectFilter.value = currentValue || 'all';
+  selectFilter.value = users.some(u => u.id === currentValue) ? currentValue : 'all';
 
   renderAdmTeamPunchTable();
 }
@@ -1267,7 +1298,7 @@ function renderAdmTeamPunchTable() {
   const filterMonth = filterMonthEl ? filterMonthEl.value : '';
   tbody.innerHTML = '';
 
-  let list = punches;
+  let list = [...punches];
   if (filterUserId !== 'all') {
     list = list.filter(p => p.userId === filterUserId);
   }
@@ -1275,7 +1306,7 @@ function renderAdmTeamPunchTable() {
     list = list.filter(p => p.date.startsWith(filterMonth));
   }
 
-  list.sort((a, b) => new Date(b.date) - new Date(a.date));
+  list.sort((a, b) => b.date.localeCompare(a.date));
 
   if (list.length === 0) {
     tbody.innerHTML = '<tr><td colspan="7" style="text-align: center; color: var(--text-muted); padding: 16px;">Nenhum registro encontrado para este filtro.</td></tr>';
@@ -1335,24 +1366,19 @@ window.openReviewModal = function(justId) {
     <strong>Horas:</strong> ${j.horas}h<br>
     <strong>Motivo declarado:</strong> <em>"${escapeHTML(j.motivo)}"</em>
   `;
-  feedbackInput.value = '';
-  modal.classList.add('active');
+  document.getElementById('modalFeedback').value = '';
+  document.getElementById('justModalOverlay').classList.add('active');
 };
 
 function setupModalActions() {
   const modal = document.getElementById('justModalOverlay');
-  const btnClose = document.getElementById('btnModalClose');
-  const btnApprove = document.getElementById('btnApproveJust');
-  const btnReject = document.getElementById('btnRejectJust');
 
   function closeModal() {
     modal.classList.remove('active');
     pendingJustificationIdToReview = null;
   }
 
-  btnClose.addEventListener('click', closeModal);
-
-  btnApprove.addEventListener('click', () => {
+  async function review(status, defaultParecer) {
     if (!pendingJustificationIdToReview) return;
     const j = justifications.find(item => item.id === pendingJustificationIdToReview);
     if (j) {
@@ -1361,12 +1387,11 @@ function setupModalActions() {
       saveToStorage(STORAGE_JUSTIFICATIONS, justifications);
       alert('✅ Justificativa APROVADA!');
       closeModal();
-      renderAdmDashboard();
-      renderUserJustifications();
-      renderStats();
-      renderCharts();
+      renderAll();
+    } catch (err) {
+      alert('⚠️ Não foi possível salvar o parecer: ' + friendlyError(err));
     }
-  });
+  }
 
   btnReject.addEventListener('click', () => {
     if (!pendingJustificationIdToReview) return;
@@ -1394,7 +1419,7 @@ function setupSettingsAndBackup() {
   regForm.addEventListener('submit', (e) => {
     e.preventDefault();
     const nome = document.getElementById('regNome').value.trim();
-    const email = document.getElementById('regEmail').value.trim();
+    const email = document.getElementById('regEmail').value.trim().toLowerCase();
     const cargo = document.getElementById('regCargo').value.trim();
     const depto = document.getElementById('regDepto').value.trim();
     const perfil = document.getElementById('regPerfil').value;
@@ -1613,15 +1638,28 @@ function renderRegisteredUsersTable() {
   const tbody = document.getElementById('registeredUsersTableBody');
   tbody.innerHTML = '';
 
-  users.forEach(u => {
-    const isGestor = u.perfil === 'gestor';
+  const perfilBadge = p => p === 'gestor'
+    ? '<span class="badge badge-warning">Gestor (ADM)</span>'
+    : '<span class="badge badge-info">Colaborador</span>';
+
+  const ordered = [...users].sort((a, b) => (b.pendente - a.pendente) || a.nome.localeCompare(b.nome));
+  ordered.forEach(u => {
+    const isMe = u.id === activeUser.id;
+    const situacao = u.pendente
+      ? '<span class="badge badge-warning">Aguardando aprovação</span>'
+      : u.ativo ? '<span class="badge badge-success">Ativo</span>' : '<span class="badge badge-danger">Inativo</span>';
+    const acoes = u.pendente
+      ? `<button class="btn btn-sm btn-success" onclick="approveUser('${u.id}')">✅ Aprovar</button>
+         <button class="btn btn-sm btn-outline" onclick="rejectUser('${u.id}')">❌ Recusar</button>`
+      : `<button class="btn btn-sm btn-outline" onclick="editUser('perfil', '${u.id}')">✏️ Editar</button>
+         ${isMe ? '' : `<button class="btn btn-sm btn-outline" onclick="toggleUserActive('${u.id}')">${u.ativo ? '🚫 Desativar' : '♻️ Reativar'}</button>`}`;
     const tr = document.createElement('tr');
     tr.innerHTML = `
-      <td><strong>${u.nome}</strong></td>
-      <td>${u.email}</td>
-      <td>${u.cargo}</td>
-      <td>${u.depto}</td>
-      <td><span class="badge ${isGestor ? 'badge-warning' : 'badge-info'}">${isGestor ? 'Gestor (ADM)' : 'Colaborador'}</span></td>
+      <td><strong>${escapeHTML(u.nome)}</strong>${isMe ? ' <small class="text-muted">(você)</small>' : ''}</td>
+      <td>${escapeHTML(u.email)}</td>
+      <td>${escapeHTML(u.cargo) || '<span class="text-muted">—</span>'}</td>
+      <td>${escapeHTML(u.depto) || '<span class="text-muted">—</span>'}</td>
+      <td>${perfilBadge(u.perfil)}</td>
       <td>${u.cargaHoraria}h / dia</td>
       <td><code>${escapeHTML(u.pin || '1234')}</code></td>
       <td>
@@ -1665,9 +1703,8 @@ function renderCharts() {
   for (let i = 6; i >= 0; i--) {
     const d = new Date();
     d.setDate(d.getDate() - i);
-    const dateStr = d.toISOString().split('T')[0];
-    const dayLabel = d.toLocaleDateString('pt-BR', { weekday: 'short', day: '2-digit' });
-    last7DaysLabels.push(dayLabel);
+    const dateStr = toLocalDateStr(d);
+    last7DaysLabels.push(d.toLocaleDateString('pt-BR', { weekday: 'short', day: '2-digit' }));
 
     const record = punches.find(p => p.userId === activeUser.id && p.date === dateStr);
     const hours = record ? (calculateMinutesFromRecord(record) / 60).toFixed(1) : 0;
@@ -1680,20 +1717,13 @@ function renderCharts() {
     type: 'bar',
     data: {
       labels: last7DaysLabels,
-      datasets: [{
-        label: 'Horas Trabalhadas',
-        data: last7DaysData,
-        backgroundColor: '#2563eb',
-        borderRadius: 6
-      }]
+      datasets: [{ label: 'Horas Trabalhadas', data: last7DaysData, backgroundColor: '#2563eb', borderRadius: 6 }]
     },
     options: {
       responsive: true,
       maintainAspectRatio: false,
       plugins: { legend: { display: false } },
-      scales: {
-        y: { beginAtZero: true, suggestedMax: 10, title: { display: true, text: 'Horas' } }
-      }
+      scales: { y: { beginAtZero: true, suggestedMax: 10, title: { display: true, text: 'Horas' } } }
     }
   });
 
@@ -1710,15 +1740,11 @@ function renderCharts() {
     data: {
       labels: ['Dias com Ponto Concluído', 'Justificativas Aprovadas', 'Pendentes'],
       datasets: [{
-        data: [diasTrabalhados || 1, ausenciasAprovadas, ausenciasPendentes],
+        data: [diasTrabalhados, ausenciasAprovadas, ausenciasPendentes],
         backgroundColor: ['#10b981', '#3b82f6', '#f59e0b']
       }]
     },
-    options: {
-      responsive: true,
-      maintainAspectRatio: false,
-      plugins: { legend: { position: 'bottom' } }
-    }
+    options: { responsive: true, maintainAspectRatio: false, plugins: { legend: { position: 'bottom' } } }
   });
 
   const summary = document.getElementById('metricsSummaryContainer');
@@ -1817,5 +1843,5 @@ document.addEventListener('DOMContentLoaded', () => {
   document.getElementById('admFilterJustStatus').addEventListener('change', renderAdmJustificationsTable);
   document.getElementById('btnPrintReport').addEventListener('click', () => window.print());
 
-  applyUserProfile();
+  initSupabase();
 });

@@ -1207,6 +1207,7 @@ input, textarea, table, p, select {
 /* Impressão */
 @media print {
   .sidebar, .topbar-actions, .menu-toggle, .btn-punch, .feedback-msg, .app-form, 
+  .version-banner, .punch-actions-flexible, .data-table td:last-child, .data-table th:last-child,
   .filters-row, .modal-overlay, .mobile-bottom-nav, .mobile-install-banner, .location-badge {
     display: none !important;
   }

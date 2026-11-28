@@ -397,6 +397,11 @@
            ABA 5: PAINEL DA EQUIPE (EXCLUSIVO GESTOR)
            ==================================================================== -->
       <section id="tab-gestao" class="tab-section">
+        <div class="pending-approval-banner" id="pendingApprovalBanner" style="display: none;">
+          <span id="pendingApprovalText"></span>
+          <button class="btn btn-sm btn-primary" id="btnGoToApprovals">Ver cadastros</button>
+        </div>
+
         <div class="banner-adm">
           <span>🛡️ <strong>Painel do Gestor</strong>: Visão gerencial restrita. Apenas gestores têm acesso aos dados consolidados de outros colaboradores.</span>
         </div>
@@ -494,6 +499,7 @@
               <p class="text-muted">Acompanhe todas as batidas, saídas pontuais, observações e saldos</p>
             </div>
             <div class="filters-row">
+              <label for="admFilterEmployee">Filtrar:</label>
               <select id="admFilterEmployee" class="input-control">
                 <option value="all">Todos os Colaboradores</option>
               </select>
