@@ -1390,3 +1390,80 @@ body.signed-in .auth-screen { display: none; }
 @media (max-width: 768px) {
   .team-overview-grid { grid-template-columns: 1fr; }
 }
+
+/* ==========================================================================
+   Relatório Mensal
+   ========================================================================== */
+.text-success { color: var(--success-text); }
+.text-danger { color: var(--danger-text); }
+
+.report-filters { margin-bottom: 14px; }
+.report-user-filter { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.report-export-actions { display: flex; gap: 10px; flex-wrap: wrap; }
+.report-feedback { margin-top: 10px; font-size: 0.88rem; min-height: 20px; }
+.report-feedback.success { color: var(--success-text); }
+.report-feedback.error { color: var(--danger-text); }
+
+.report-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; margin-bottom: 14px; }
+.report-head h3 { font-size: 1.15rem; }
+.report-summary {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
+  gap: 10px;
+  margin-bottom: 16px;
+}
+.report-summary .metric-box p { font-size: 1.1rem; }
+
+.report-table td, .report-table th { padding: 8px 10px; font-size: 0.85rem; white-space: nowrap; }
+.report-table td:last-child { white-space: normal; min-width: 180px; }
+.report-intervals { font-size: 0.8rem; color: var(--text-muted); }
+.report-row.row-domingo, .report-row.row-feriado { background: #f8fafc; color: var(--text-muted); }
+.report-row.row-sem_registro { background: var(--danger-light); }
+.report-row.row-aberto { background: var(--warning-light); }
+.report-row.row-futuro { color: var(--text-light); }
+
+.report-tag {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 600;
+  background: var(--secondary-light);
+  color: var(--secondary);
+}
+.report-tag.tag-sem_registro { background: #fee2e2; color: var(--danger-text); }
+.report-tag.tag-justificativa { background: var(--primary-light); color: var(--primary-text); }
+.report-tag.tag-feriado, .report-tag.tag-trabalhado { background: #ede9fe; color: #5b21b6; }
+
+.report-signature { display: none; }
+
+@media (max-width: 768px) {
+  .report-export-actions .btn { flex: 1 1 100%; }
+  .report-user-filter { width: 100%; }
+  .report-user-filter select { flex: 1; }
+}
+
+/* Impressão / PDF do relatório: só o espelho do mês */
+@media print {
+  @page { size: A4; margin: 12mm; }
+  body.printing-report .tab-section:not(#tab-relatorio),
+  body.printing-report .report-controls,
+  body.printing-report .topbar,
+  body.printing-report .open-punch-alert,
+  body.printing-report .pending-approval-banner { display: none !important; }
+  body.printing-report #tab-relatorio { display: block !important; }
+  body.printing-report .report-table td:last-child,
+  body.printing-report .report-table th:last-child { display: table-cell !important; }
+  body.printing-report .report-card { page-break-after: always; margin: 0 !important; padding: 0 !important; border: none !important; }
+  body.printing-report .report-card:last-child { page-break-after: auto; }
+  body.printing-report .report-table td, body.printing-report .report-table th { padding: 2px 6px; font-size: 8.5pt; line-height: 1.25; }
+  body.printing-report .report-tag { padding: 0 6px; font-size: 7.5pt; }
+  body.printing-report .report-head { margin-bottom: 6px; }
+  body.printing-report .report-summary { grid-template-columns: repeat(6, 1fr); gap: 6px; margin-bottom: 8px; }
+  body.printing-report .metric-box { padding: 6px; }
+  body.printing-report .metric-box h4 { font-size: 7pt; }
+  body.printing-report .metric-box p { font-size: 10pt; }
+  body.printing-report .table-responsive { overflow: visible; }
+  body.printing-report .report-signature { display: block; margin-top: 18px; font-size: 9pt; }
+  body.printing-report .report-row { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+}

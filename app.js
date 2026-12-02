@@ -176,6 +176,7 @@ function renderAll() {
   renderHistoryTable();
   renderUserJustifications();
   renderCharts();
+  renderMonthlyReport();
   if (activeUser.perfil === 'gestor') {
     renderAdmDashboard();
     renderRegisteredUsersTable();
@@ -1960,6 +1961,317 @@ function renderCharts() {
 }
 
 /* ==========================================================================
+   16b. Relatório Mensal (espelho do mês, WhatsApp, CSV e PDF)
+   ========================================================================== */
+const DIAS_SEMANA = ['Domingo', 'Segunda', 'Terça', 'Quarta', 'Quinta', 'Sexta', 'Sábado'];
+const FERIADOS_FIXOS = {
+  '01-01': 'Confraternização Universal', '04-21': 'Tiradentes', '05-01': 'Dia do Trabalho',
+  '09-07': 'Independência', '10-12': 'Nossa Senhora Aparecida', '11-02': 'Finados',
+  '11-15': 'Proclamação da República', '11-20': 'Consciência Negra', '12-25': 'Natal'
+};
+
+// Domingo de Páscoa (algoritmo de Meeus/Jones/Butcher)
+function easterDate(year) {
+  const a = year % 19, b = Math.floor(year / 100), c = year % 100;
+  const d = Math.floor(b / 4), e = b % 4, f = Math.floor((b + 8) / 25);
+  const g = Math.floor((b - f + 1) / 3), h = (19 * a + b - d - g + 15) % 30;
+  const i = Math.floor(c / 4), k = c % 4, l = (32 + 2 * e + 2 * i - h - k) % 7;
+  const m = Math.floor((a + 11 * h + 22 * l) / 451);
+  const month = Math.floor((h + l - 7 * m + 114) / 31);
+  const day = ((h + l - 7 * m + 114) % 31) + 1;
+  return new Date(year, month - 1, day);
+}
+
+// Feriados nacionais (fixos + Sexta-feira Santa). Feriados municipais não entram.
+function getFeriado(dateStr) {
+  const fixo = FERIADOS_FIXOS[dateStr.slice(5)];
+  if (fixo) return fixo;
+  const year = Number(dateStr.slice(0, 4));
+  const sextaSanta = easterDate(year);
+  sextaSanta.setDate(sextaSanta.getDate() - 2);
+  if (toLocalDateStr(sextaSanta) === dateStr) return 'Sexta-feira Santa';
+  return null;
+}
+
+function formatMonthLabel(monthStr) {
+  const [y, m] = monthStr.split('-').map(Number);
+  const label = new Date(y, m - 1, 1).toLocaleDateString('pt-BR', { month: 'long', year: 'numeric' });
+  return label.charAt(0).toUpperCase() + label.slice(1);
+}
+
+/**
+ * Monta o relatório de um colaborador em um mês: uma linha por dia do mês.
+ */
+function buildMonthReport(user, monthStr) {
+  const [y, m] = monthStr.split('-').map(Number);
+  const daysInMonth = new Date(y, m, 0).getDate();
+  const todayStr = getTodayDateStr();
+  const cargaMin = (user.cargaHoraria || 8) * 60;
+  const days = [];
+  const totals = { minutos: 0, saldo: 0, diasTrabalhados: 0, diasCompletos: 0, minutosCompletos: 0, semRegistro: 0, justificativas: 0, emAberto: 0 };
+
+  for (let d = 1; d <= daysInMonth; d++) {
+    const date = `${monthStr}-${String(d).padStart(2, '0')}`;
+    const weekday = new Date(y, m - 1, d).getDay();
+    const feriado = getFeriado(date);
+    const record = punches.find(p => p.userId === user.id && p.date === date);
+    const justs = justifications.filter(j => j.userId === user.id && j.date === date && j.status !== 'Rejeitada');
+    const row = {
+      date, dia: `${String(d).padStart(2, '0')}/${String(m).padStart(2, '0')}`, weekday,
+      entrada: '', saida: '', intervalos: [], minutos: 0, saldo: null, situacao: '', obs: [], tipo: 'vazio'
+    };
+
+    if (record && record.punches.length) {
+      const sorted = [...record.punches].sort((a, b) => parseMinutes(a.time) - parseMinutes(b.time));
+      const entrada = sorted.find(p => p.type === 'entrada');
+      const saidas = sorted.filter(p => p.type === 'saida_final');
+      row.entrada = (entrada || sorted[0]).time;
+      row.saida = saidas.length ? saidas[saidas.length - 1].time : '';
+      // Intervalos: cada saída pontual até o retorno seguinte
+      sorted.forEach((p, i) => {
+        if (p.type !== 'saida_pontual') return;
+        const volta = sorted.slice(i + 1).find(q => q.type === 'retorno' || q.type === 'entrada');
+        row.intervalos.push({ de: p.time, ate: volta ? volta.time : '', motivo: p.motivo || '' });
+        const motivo = (p.motivo || '').trim();
+        if (motivo && !/almo[cç]o|intervalo|refei/i.test(motivo)) row.obs.push(motivo);
+      });
+      row.minutos = calculateMinutesFromRecord(record);
+      if (row.saida) {
+        row.saldo = calculateDailyBalance(row.minutos, cargaMin);
+        totals.saldo += row.saldo;
+        totals.diasCompletos++;
+        totals.minutosCompletos += row.minutos;
+        row.tipo = 'trabalhado';
+      } else {
+        row.tipo = date === todayStr ? 'andamento' : 'aberto';
+        if (row.tipo === 'aberto') { row.obs.push('sem Saída Final'); totals.emAberto++; }
+      }
+      totals.minutos += row.minutos;
+      totals.diasTrabalhados++;
+      if (record.observacao) row.obs.push(record.observacao);
+      if (weekday === 0) row.situacao = 'Domingo';
+      if (feriado) { row.situacao = 'Feriado'; row.obs.unshift(feriado); }
+    } else if (justs.length) {
+      row.tipo = 'justificativa';
+      row.situacao = justs.map(j => j.tipo + (j.status === 'Pendente' ? ' (pendente)' : '')).join(', ');
+      totals.justificativas++;
+    } else if (feriado) {
+      row.tipo = 'feriado';
+      row.situacao = 'Feriado';
+      row.obs.push(feriado);
+    } else if (weekday === 0) {
+      row.tipo = 'domingo';
+      row.situacao = 'Domingo';
+    } else if (date > todayStr) {
+      row.tipo = 'futuro';
+    } else if (date === todayStr) {
+      row.tipo = 'futuro';
+      row.situacao = 'Hoje';
+    } else {
+      row.tipo = 'sem_registro';
+      row.situacao = 'Sem registro';
+      totals.semRegistro++;
+    }
+    // Justificativa em dia com batidas (ex: saiu mais cedo para consulta)
+    if (row.tipo !== 'justificativa' && justs.length) {
+      justs.forEach(j => row.obs.push(j.tipo + (j.status === 'Pendente' ? ' (pendente)' : '')));
+    }
+    days.push(row);
+  }
+  // Média só dos dias completos (com Saída Final), para um esquecimento não puxar a média para baixo
+  totals.media = totals.diasCompletos ? Math.round(totals.minutosCompletos / totals.diasCompletos) : 0;
+  return { user, monthStr, days, totals };
+}
+
+function getReportUsers() {
+  if (activeUser.perfil !== 'gestor') return [activeUser];
+  const sel = document.getElementById('reportUser').value || activeUser.id;
+  const monthStr = document.getElementById('reportMonth').value;
+  if (sel !== 'all') return users.filter(u => u.id === sel);
+  // "Todos": pessoas ativas + quem tem registro no mês
+  return users.filter(u => !u.pendente && (u.ativo || punches.some(p => p.userId === u.id && p.date.startsWith(monthStr))));
+}
+
+function getReports() {
+  const monthStr = document.getElementById('reportMonth').value || getTodayDateStr().slice(0, 7);
+  return getReportUsers().map(u => buildMonthReport(u, monthStr));
+}
+
+function reportTitle(user) {
+  return `Ponto ${user.depto ? user.depto + ' - ' : ''}${user.nome}`;
+}
+
+function setupMonthlyReport() {
+  const monthInput = document.getElementById('reportMonth');
+  monthInput.value = getTodayDateStr().slice(0, 7);
+  monthInput.max = getTodayDateStr().slice(0, 7);
+  monthInput.addEventListener('change', renderMonthlyReport);
+  document.getElementById('reportUser').addEventListener('change', renderMonthlyReport);
+  document.getElementById('btnReportWhatsapp').addEventListener('click', shareReportWhatsapp);
+  document.getElementById('btnReportCsv').addEventListener('click', exportReportCsv);
+  document.getElementById('btnReportPrint').addEventListener('click', printMonthlyReport);
+}
+
+function renderMonthlyReport() {
+  if (!activeUser) return;
+  const isGestor = activeUser.perfil === 'gestor';
+  const group = document.getElementById('reportUserGroup');
+  group.style.display = isGestor ? 'inline-flex' : 'none';
+
+  if (isGestor) {
+    const sel = document.getElementById('reportUser');
+    const current = sel.value || activeUser.id;
+    sel.innerHTML = '<option value="all">Todos os colaboradores</option>' + users
+      .filter(u => !u.pendente)
+      .map(u => `<option value="${u.id}">${escapeHTML(u.nome)}${u.ativo ? '' : ' (inativo)'}</option>`).join('');
+    sel.value = current === 'all' || users.some(u => u.id === current) ? current : activeUser.id;
+  }
+
+  const container = document.getElementById('reportContainer');
+  const reports = getReports();
+  if (!reports.length) {
+    container.innerHTML = '<div class="content-card mt-4"><p class="text-muted">Nenhum colaborador para mostrar.</p></div>';
+    return;
+  }
+  container.innerHTML = reports.map(renderReportCard).join('');
+}
+
+function renderReportCard(rep) {
+  const t = rep.totals;
+  const rows = rep.days.map(d => {
+    const intervalos = d.intervalos.map(i => `${i.de}–${i.ate || '?'}${i.motivo ? ' <small>(' + escapeHTML(i.motivo) + ')</small>' : ''}`).join('<br>');
+    const situacao = d.situacao ? `<span class="report-tag tag-${d.tipo}">${escapeHTML(d.situacao)}</span>` : '';
+    const saldo = d.saldo === null ? '' : `<span class="${d.saldo >= 0 ? 'text-success' : 'text-danger'}">${d.saldo >= 0 ? '+' : ''}${formatMinutesToHours(d.saldo)}</span>`;
+    return `<tr class="report-row row-${d.tipo}">
+      <td><strong>${d.dia}</strong> <small class="text-muted">${DIAS_SEMANA[d.weekday].slice(0, 3)}</small></td>
+      <td>${d.entrada || ''}</td>
+      <td>${d.saida || (d.tipo === 'aberto' || d.tipo === 'andamento' ? '—' : '')}</td>
+      <td class="report-intervals">${intervalos}</td>
+      <td>${d.minutos ? formatMinutesToHours(d.minutos) : ''}</td>
+      <td>${saldo}</td>
+      <td>${situacao} ${escapeHTML(d.obs.join(' · '))}</td>
+    </tr>`;
+  }).join('');
+
+  return `<div class="content-card mt-4 report-card">
+    <div class="report-head">
+      <div>
+        <h3>${escapeHTML(reportTitle(rep.user))}</h3>
+        <p class="text-muted">${formatMonthLabel(rep.monthStr)} · Carga diária ${rep.user.cargaHoraria}h${rep.user.cargo ? ' · ' + escapeHTML(rep.user.cargo) : ''}</p>
+      </div>
+    </div>
+    <div class="report-summary">
+      <div class="metric-box"><h4>Dias trabalhados</h4><p>${t.diasTrabalhados}</p></div>
+      <div class="metric-box"><h4>Total no mês</h4><p>${formatMinutesToHours(t.minutos)}</p></div>
+      <div class="metric-box"><h4>Média por dia</h4><p>${formatMinutesToHours(t.media)}</p></div>
+      <div class="metric-box"><h4>Saldo</h4><p class="${t.saldo >= 0 ? 'text-success' : 'text-danger'}">${t.saldo >= 0 ? '+' : ''}${formatMinutesToHours(t.saldo)}</p></div>
+      <div class="metric-box"><h4>Sem registro</h4><p>${t.semRegistro}</p></div>
+      <div class="metric-box"><h4>Justificativas</h4><p>${t.justificativas}</p></div>
+    </div>
+    <div class="table-responsive">
+      <table class="data-table report-table">
+        <thead><tr><th>Dia</th><th>Entrada</th><th>Saída</th><th>Intervalos</th><th>Trabalhado</th><th>Saldo</th><th>Situação / Observação</th></tr></thead>
+        <tbody>${rows}</tbody>
+      </table>
+    </div>
+    <p class="report-signature">Assinatura do colaborador: ______________________________ &nbsp;&nbsp; Gestor: ______________________________</p>
+  </div>`;
+}
+
+// Texto no formato da lista do WhatsApp (*negrito* do WhatsApp)
+function buildWhatsappText(reports) {
+  return reports.map(rep => {
+    const lines = [`*${reportTitle(rep.user)}*`, `_${formatMonthLabel(rep.monthStr)}_`];
+    rep.days.forEach(d => {
+      if (d.tipo === 'futuro' && !d.entrada) return;
+      let line;
+      if (d.entrada) {
+        line = `${d.dia} - ${d.entrada} às ${d.saida || '—'}`;
+        const extras = [];
+        if (d.situacao === 'Domingo' || d.situacao === 'Feriado') extras.push(d.situacao);
+        extras.push(...d.obs);
+        if (extras.length) line += ` ( ${extras.join(' / ')} )`;
+      } else if (d.tipo === 'domingo' || d.tipo === 'feriado') {
+        line = `${d.dia} - *${d.situacao}*${d.obs.length ? ' (' + d.obs.join(' / ') + ')' : ''}`;
+      } else if (d.tipo === 'justificativa') {
+        line = `${d.dia} - *${d.situacao}*`;
+      } else {
+        line = `${d.dia} - *Sem registro*`;
+      }
+      lines.push(line);
+    });
+    const t = rep.totals;
+    lines.push('', `Total: ${formatMinutesToHours(t.minutos)} em ${t.diasTrabalhados} dia(s) · Saldo ${t.saldo >= 0 ? '+' : ''}${formatMinutesToHours(t.saldo)}`);
+    return lines.join('\n');
+  }).join('\n\n');
+}
+
+function showReportFeedback(msg, ok = true) {
+  const el = document.getElementById('reportFeedback');
+  el.textContent = msg;
+  el.className = 'report-feedback ' + (ok ? 'success' : 'error');
+  clearTimeout(showReportFeedback.timer);
+  showReportFeedback.timer = setTimeout(() => { el.textContent = ''; }, 6000);
+}
+
+async function shareReportWhatsapp() {
+  const text = buildWhatsappText(getReports());
+  // No celular abre o compartilhamento (WhatsApp etc.); no computador copia o texto
+  const isMobile = window.matchMedia('(max-width: 768px)').matches;
+  if (isMobile && navigator.share) {
+    try {
+      await navigator.share({ text });
+      return;
+    } catch (err) {
+      if (err && err.name === 'AbortError') return;
+    }
+  }
+  try {
+    await navigator.clipboard.writeText(text);
+    showReportFeedback('✅ Relatório copiado! Agora é só colar no WhatsApp.');
+  } catch (err) {
+    // Fallback: abre o WhatsApp Web com o texto
+    window.open('https://wa.me/?text=' + encodeURIComponent(text), '_blank');
+  }
+}
+
+function exportReportCsv() {
+  const reports = getReports();
+  const cell = v => `"${String(v ?? '').replace(/"/g, '""')}"`;
+  let csv = '﻿' + ['Colaborador', 'Data', 'Dia da semana', 'Entrada', 'Saída', 'Intervalos', 'Trabalhado (h:mm)', 'Trabalhado (horas decimais)', 'Saldo', 'Situação', 'Observação'].map(cell).join(';') + '\n';
+  const hhmm = min => `${min < 0 ? '-' : ''}${Math.floor(Math.abs(min) / 60)}:${String(Math.abs(min) % 60).padStart(2, '0')}`;
+  reports.forEach(rep => {
+    rep.days.forEach(d => {
+      csv += [
+        rep.user.nome, d.date.split('-').reverse().join('/'), DIAS_SEMANA[d.weekday], d.entrada, d.saida,
+        d.intervalos.map(i => `${i.de}-${i.ate}${i.motivo ? ' (' + i.motivo + ')' : ''}`).join(' | '),
+        d.minutos ? hhmm(d.minutos) : '', d.minutos ? (d.minutos / 60).toFixed(2).replace('.', ',') : '',
+        d.saldo === null ? '' : hhmm(d.saldo), d.situacao, d.obs.join(' / ')
+      ].map(cell).join(';') + '\n';
+    });
+    const t = rep.totals;
+    csv += [rep.user.nome, 'TOTAL', '', '', '', '', hhmm(t.minutos), (t.minutos / 60).toFixed(2).replace('.', ','), hhmm(t.saldo),
+      `${t.diasTrabalhados} dia(s) trabalhado(s)`, `${t.semRegistro} sem registro · ${t.justificativas} justificativa(s)`].map(cell).join(';') + '\n\n';
+  });
+  const monthStr = reports[0] ? reports[0].monthStr : getTodayDateStr().slice(0, 7);
+  const who = reports.length === 1 ? reports[0].user.nome.split(' ')[0].toLowerCase() : 'equipe';
+  downloadFile(`relatorio_ponto_${who}_${monthStr}.csv`, csv, 'text/csv;charset=utf-8');
+  showReportFeedback('✅ Planilha baixada. Abra no Excel ou no Google Planilhas.');
+}
+
+function printMonthlyReport() {
+  switchTab('tab-relatorio');
+  renderMonthlyReport();
+  document.body.classList.add('printing-report');
+  const done = () => {
+    document.body.classList.remove('printing-report');
+    window.removeEventListener('afterprint', done);
+  };
+  window.addEventListener('afterprint', done);
+  setTimeout(() => window.print(), 50);
+}
+
+/* ==========================================================================
    17. Navegação e Inicialização
    ========================================================================== */
 function setupTabs() {
@@ -2000,6 +2312,7 @@ document.addEventListener('DOMContentLoaded', () => {
   setupModalActions();
   setupSettingsAndBackup();
   setupAttachmentModal();
+  setupMonthlyReport();
 
   // Batidas Rápidas
   document.getElementById('btnPunchEntrada').addEventListener('click', () => addPunch('entrada', 'Entrada'));
@@ -2023,7 +2336,7 @@ document.addEventListener('DOMContentLoaded', () => {
   document.getElementById('admFilterJustStatus').addEventListener('change', renderAdmJustificationsTable);
   document.getElementById('admSearchEmployee').addEventListener('input', renderAdmTeamOverview);
   document.getElementById('btnGoToApprovals').addEventListener('click', () => switchTab('tab-configuracoes'));
-  document.getElementById('btnPrintReport').addEventListener('click', () => window.print());
+  document.getElementById('btnPrintReport').addEventListener('click', printMonthlyReport);
 
   initSupabase();
 });

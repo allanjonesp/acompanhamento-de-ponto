@@ -25,7 +25,7 @@
   <!-- Supabase (banco de dados e login da equipe) -->
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.118.0/dist/umd/supabase.js"></script>
   <!-- Cache-busting: timestamp garante que o navegador carrega a versão mais recente -->
-  <link rel="stylesheet" href="styles.css?v=20261128-310">
+  <link rel="stylesheet" href="styles.css?v=20261202-320">
 </head>
 <body>
   <!-- ====================================================================
@@ -134,6 +134,11 @@
             </button>
           </li>
           <li>
+            <button class="nav-btn" data-tab="tab-relatorio">
+              <span class="nav-icon">📅</span> Relatório Mensal
+            </button>
+          </li>
+          <li>
             <button class="nav-btn" data-tab="tab-justificativas">
               <span class="nav-icon">📝</span> Minhas Justificativas
             </button>
@@ -174,7 +179,7 @@
         <div class="topbar-actions">
           <button class="btn btn-outline" id="btnOpenAdjustModal">✏️ Ajustar / Inserir Ponto</button>
           <button class="btn btn-install" id="btnInstallPwa" style="display: none;">📲 Instalar App</button>
-          <button class="btn btn-secondary" id="btnPrintReport">🖨️ Imprimir Espelho</button>
+          <button class="btn btn-secondary" id="btnPrintReport">🖨️ Espelho do Mês</button>
         </div>
       </header>
 
@@ -322,6 +327,38 @@
               </tbody>
             </table>
           </div>
+        </div>
+      </section>
+
+      <!-- ====================================================================
+           ABA: RELATÓRIO MENSAL (espelho do mês, exportação e WhatsApp)
+           ==================================================================== -->
+      <section id="tab-relatorio" class="tab-section">
+        <div class="content-card report-controls">
+          <div class="card-header flex-wrap">
+            <div>
+              <h3>📅 Relatório Mensal de Batidas</h3>
+              <p class="text-muted">Todos os dias do mês com entrada, saída, intervalos, horas e observações</p>
+            </div>
+          </div>
+          <div class="filters-row report-filters">
+            <label for="reportMonth">Mês:</label>
+            <input type="month" id="reportMonth" class="input-control">
+            <span class="report-user-filter" id="reportUserGroup" style="display: none;">
+              <label for="reportUser">Colaborador:</label>
+              <select id="reportUser" class="input-control"></select>
+            </span>
+          </div>
+          <div class="report-export-actions">
+            <button class="btn btn-success" id="btnReportWhatsapp">📋 Copiar para WhatsApp</button>
+            <button class="btn btn-outline" id="btnReportCsv">📊 Excel (CSV)</button>
+            <button class="btn btn-outline" id="btnReportPrint">🖨️ PDF / Imprimir</button>
+          </div>
+          <div id="reportFeedback" class="report-feedback"></div>
+        </div>
+
+        <div id="reportContainer">
+          <!-- Populado via JS -->
         </div>
       </section>
 
@@ -721,6 +758,10 @@
         <span class="b-icon">📋</span>
         <span class="b-label">Histórico</span>
       </button>
+      <button class="bottom-nav-item" data-tab="tab-relatorio">
+        <span class="b-icon">📅</span>
+        <span class="b-label">Relatório</span>
+      </button>
       <button class="bottom-nav-item" data-tab="tab-justificativas">
         <span class="b-icon">📝</span>
         <span class="b-label">Justificar</span>
@@ -860,7 +901,7 @@
     </div>
   </div>
 
-  <script src="config.js?v=20261128-310"></script>
-  <script src="app.js?v=20261128-310"></script>
+  <script src="config.js?v=20261202-320"></script>
+  <script src="app.js?v=20261202-320"></script>
 </body>
 </html>
