@@ -2187,9 +2187,11 @@ function buildWhatsappText(reports) {
       let line;
       if (d.entrada) {
         line = `${d.dia} - ${d.entrada} às ${d.saida || '—'}`;
+        // Feriado trabalhado sai como dia normal (a equipe funciona na maioria dos feriados)
+        const feriado = getFeriado(d.date);
         const extras = [];
-        if (d.situacao === 'Domingo' || d.situacao === 'Feriado') extras.push(d.situacao);
-        extras.push(...d.obs);
+        if (d.situacao === 'Domingo') extras.push('Domingo');
+        extras.push(...d.obs.filter(o => o !== feriado));
         if (extras.length) line += ` ( ${extras.join(' / ')} )`;
       } else if (d.tipo === 'domingo' || d.tipo === 'feriado') {
         line = `${d.dia} - *${d.situacao}*${d.obs.length ? ' (' + d.obs.join(' / ') + ')' : ''}`;
