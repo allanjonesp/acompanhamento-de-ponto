@@ -43,6 +43,14 @@ Os dados agora ficam na nuvem, no **Supabase** (banco PostgreSQL gratuito para c
    - **Atualizando de uma versão anterior?** Rode de novo o arquivo `supabase/schema.sql` no SQL Editor (não apaga dados).
 9. **Trazer os dados antigos (opcional):** se você usava a versão 2.0, abra o app **no mesmo navegador/aparelho** onde estavam os dados, entre como gestor e use **Configurações → Importar deste Navegador** (ou importe um backup JSON). As pessoas são ligadas pelo e-mail, então faça o pré-cadastro delas antes. Nada é duplicado se você importar duas vezes.
 
+### 📅 Relatório Mensal
+Na aba **Relatório Mensal**, escolha o mês (e, se for gestor, a pessoa ou **Todos**). O relatório mostra todos os dias do mês: entrada, saída, intervalos, horas trabalhadas, saldo, domingos, feriados nacionais (inclusive Sexta-feira Santa), justificativas e dias sem registro. Para exportar:
+* **📋 Copiar para WhatsApp:** texto pronto no formato `01/12 - 06:18 às 18:12`, com domingos e feriados em negrito (no celular abre o compartilhamento).
+* **📊 Excel (CSV):** uma linha por dia, com as horas também em formato decimal para somar no Excel.
+* **🖨️ PDF / Imprimir:** espelho de ponto em uma folha A4, com linha de assinatura (escolha "Salvar como PDF" na janela de impressão).
+
+Feriados municipais e estaduais não são marcados automaticamente; se alguém trabalhar nesses dias, as horas aparecem normalmente.
+
 ### Dia a dia do gestor
 * **Desativar** alguém que saiu da empresa: Configurações → 🚫 Desativar. A pessoa não entra mais, e o histórico é preservado.
 * **Editar** cargo, perfil ou carga horária: Configurações → ✏️ Editar.
