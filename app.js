@@ -2192,7 +2192,13 @@ function buildWhatsappText(reports) {
         const extras = [];
         if (d.situacao === 'Domingo') extras.push('Domingo');
         extras.push(...d.obs.filter(o => o !== feriado));
-        if (extras.length) line += ` ( ${extras.join(' / ')} )`;
+        const motivosSaidas = d.intervalos.map(i => (i.motivo || '').trim()).filter(Boolean);
+        const extrasSemSaidas = extras.filter(e => !motivosSaidas.includes(e));
+        if (extrasSemSaidas.length) line += ` ( ${extrasSemSaidas.join(' / ')} )`;
+        // Cada saída pontual e o retorno logo abaixo do dia
+        d.intervalos.forEach(i => {
+          line += `\n   ↳ saída ${i.de} · ${i.ate ? 'retorno ' + i.ate : 'sem retorno'}${i.motivo ? ' (' + i.motivo + ')' : ''}`;
+        });
       } else if (d.tipo === 'domingo' || d.tipo === 'feriado') {
         line = `${d.dia} - *${d.situacao}*${d.obs.length ? ' (' + d.obs.join(' / ') + ')' : ''}`;
       } else if (d.tipo === 'justificativa') {
