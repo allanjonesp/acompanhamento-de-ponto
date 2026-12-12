@@ -690,7 +690,7 @@ function renderTodayTimeline() {
     return;
   }
 
-  record.punches.forEach(p => {
+  record.punches.forEach((p, index) => {
     const el = document.createElement('div');
     el.className = `timeline-item ${p.type}`;
     el.innerHTML = `
@@ -701,11 +701,51 @@ function renderTodayTimeline() {
           ${p.motivo ? `<span class="timeline-motivo">${escapeHTML(p.motivo)}</span>` : ''}
         </div>
       </div>
-      <div class="timeline-time">${escapeHTML(p.time)}</div>
+      <div class="timeline-right">
+        <div class="timeline-time">${escapeHTML(p.time)}</div>
+        <button class="btn-delete-punch" onclick="deleteTodayPunch(${index})" title="Excluir esta batida" aria-label="Excluir batida das ${escapeHTML(p.time)}">🗑️</button>
+      </div>
     `;
     container.appendChild(el);
   });
 }
+
+/**
+ * Grava a exclusão de batidas. O registro do dia continua no banco (mesmo vazio)
+ * com uma entrada na trilha de auditoria: quem excluiu, quando, motivo e como estava antes.
+ */
+async function savePunchDeletion(record, remainingPunches, motivo, descricao) {
+  const auditEntry = {
+    em: new Date().toISOString(),
+    por: activeUser.nome,
+    porId: activeUser.id,
+    acao: 'exclusão',
+    motivo: (motivo || '').trim() || descricao,
+    batidasAnteriores: record.punches.map(p => `${p.time} ${p.label}`)
+  };
+  return saveRecord({
+    ...record,
+    punches: remainingPunches,
+    ajustes: (record.ajustes || []).concat(auditEntry)
+  });
+}
+
+window.deleteTodayPunch = async function(index) {
+  const record = getTodayPunchRecord(activeUser.id);
+  const punch = record && record.punches[index];
+  if (!punch) return;
+  const motivo = prompt(`Excluir a batida "${punch.label || punch.type}" das ${punch.time}?\n\nInforme o motivo (opcional) e toque em OK para confirmar:`, '');
+  if (motivo === null) return; // cancelou
+  try {
+    await savePunchDeletion(record, record.punches.filter((_, i) => i !== index), motivo, `Exclusão da batida das ${punch.time}`);
+    const feedback = document.getElementById('punchFeedback');
+    feedback.className = 'feedback-msg success';
+    feedback.textContent = `🗑️ Batida das ${punch.time} excluída.`;
+    renderAll();
+  } catch (err) {
+    alert('⚠️ Não foi possível excluir: ' + friendlyError(err));
+  }
+};
 
 /* ==========================================================================
    9. Cálculo de Horas Trabalhadas com Múltiplas Saídas Pontuais
@@ -827,7 +867,7 @@ function renderHistoryTable() {
   tbody.innerHTML = '';
 
   // Somente os registros do usuário logado
-  let userPunches = punches.filter(p => p.userId === activeUser.id);
+  let userPunches = punches.filter(p => p.userId === activeUser.id && p.punches.length > 0);
   if (monthFilter) {
     userPunches = userPunches.filter(p => p.date.startsWith(monthFilter));
   }
@@ -886,6 +926,8 @@ function setupAdjustModal() {
   function openModal(recordToEdit = null) {
     editingRecordId = recordToEdit ? recordToEdit.id : null;
     modal.classList.add('active');
+    document.getElementById('btnDeleteDay').style.display =
+      recordToEdit && recordToEdit.id && recordToEdit.punches.length ? 'inline-flex' : 'none';
 
     // Gestor escolhe o colaborador; colaborador só ajusta o próprio ponto
     const userSelect = document.getElementById('adjustUserId');
@@ -947,6 +989,27 @@ function setupAdjustModal() {
 
   btnAddRow.addEventListener('click', () => addPunchRowToModal('08:00', 'entrada'));
 
+  async function deleteWholeDay(record, motivo) {
+    const dataBr = new Date(record.date + 'T00:00:00').toLocaleDateString('pt-BR');
+    const quem = record.userId === activeUser.id ? '' : ` de ${getUserName(record.userId)}`;
+    if (!confirm(`Excluir TODAS as batidas${quem} do dia ${dataBr}?\n\nO dia ficará sem registro. A exclusão fica registrada no histórico de ajustes.`)) return false;
+    try {
+      await savePunchDeletion(record, [], motivo, `Exclusão de todas as batidas do dia ${dataBr}`);
+      alert('🗑️ Batidas do dia excluídas.');
+      closeModal();
+      renderAll();
+      return true;
+    } catch (err) {
+      alert('⚠️ Não foi possível excluir: ' + friendlyError(err));
+      return false;
+    }
+  }
+
+  document.getElementById('btnDeleteDay').addEventListener('click', () => {
+    const record = editingRecordId ? punches.find(p => p.id === editingRecordId) : null;
+    if (record) deleteWholeDay(record, document.getElementById('adjustMotivo').value);
+  });
+
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
     const targetUserId = activeUser.perfil === 'gestor'
@@ -977,12 +1040,18 @@ function setupAdjustModal() {
 
     collectedPunches.sort((a, b) => parseMinutes(a.time) - parseMinutes(b.time));
 
+    const editingRecord = editingRecordId ? punches.find(p => p.id === editingRecordId) : null;
+
     if (collectedPunches.length === 0) {
-      alert('Adicione pelo menos uma batida com horário.');
+      // Removeu todas as linhas de um dia existente: é uma exclusão do dia
+      if (editingRecord && editingRecord.punches.length) {
+        await deleteWholeDay(editingRecord, observacao);
+      } else {
+        alert('Adicione pelo menos uma batida com horário.');
+      }
       return;
     }
 
-    const editingRecord = editingRecordId ? punches.find(p => p.id === editingRecordId) : null;
     const sameDayRecord = punches.find(p => p.userId === targetUserId && p.date === targetDate);
     if (editingRecord && sameDayRecord && sameDayRecord !== editingRecord) {
       alert('Já existe um registro para este colaborador nessa data. Ajuste o registro existente pelo histórico.');
@@ -1401,6 +1470,7 @@ function getFilteredTeamRecords() {
   const filterUserId = document.getElementById('admFilterEmployee').value;
   const filterMonth = document.getElementById('admFilterMonth').value;
   return punches.filter(p =>
+    p.punches.length > 0 &&
     (filterUserId === 'all' || p.userId === filterUserId) &&
     (!filterMonth || p.date.startsWith(filterMonth))
   );

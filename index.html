@@ -25,7 +25,7 @@
   <!-- Supabase (banco de dados e login da equipe) -->
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.118.0/dist/umd/supabase.js"></script>
   <!-- Cache-busting: timestamp garante que o navegador carrega a versão mais recente -->
-  <link rel="stylesheet" href="styles.css?v=20261209-330">
+  <link rel="stylesheet" href="styles.css?v=20261212-340">
 </head>
 <body>
   <!-- ====================================================================
@@ -842,6 +842,7 @@
           </div>
 
           <div class="modal-footer mt-4">
+            <button type="button" class="btn btn-danger btn-delete-day" id="btnDeleteDay" style="display: none;">🗑️ Excluir dia</button>
             <button type="button" class="btn btn-secondary" id="btnCancelAdjust">Cancelar</button>
             <button type="submit" class="btn btn-primary">💾 Salvar Alterações</button>
           </div>
@@ -901,7 +902,7 @@
     </div>
   </div>
 
-  <script src="config.js?v=20261209-330"></script>
-  <script src="app.js?v=20261209-330"></script>
+  <script src="config.js?v=20261212-340"></script>
+  <script src="app.js?v=20261212-340"></script>
 </body>
 </html>
