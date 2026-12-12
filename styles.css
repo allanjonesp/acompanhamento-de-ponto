@@ -1467,3 +1467,19 @@ body.signed-in .auth-screen { display: none; }
   body.printing-report .report-signature { display: block; margin-top: 18px; font-size: 9pt; }
   body.printing-report .report-row { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
 }
+
+/* Exclusão de batidas */
+.timeline-right { display: flex; align-items: center; gap: 10px; }
+.btn-delete-punch {
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  padding: 4px 8px;
+  font-size: 1rem;
+  cursor: pointer;
+  opacity: 0.55;
+  transition: var(--transition);
+}
+.btn-delete-punch:hover, .btn-delete-punch:focus-visible { opacity: 1; background: var(--danger-light); border-color: #fecaca; }
+.modal-footer .btn-delete-day { margin-right: auto; }
+@media print { .btn-delete-punch { display: none !important; } }
