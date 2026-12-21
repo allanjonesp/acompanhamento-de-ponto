@@ -2249,37 +2249,34 @@ function renderReportCard(rep) {
 }
 
 // Texto no formato da lista do WhatsApp (*negrito* do WhatsApp)
+// Texto para o WhatsApp: uma linha curta por dia, data em *negrito*.
+// Os detalhes (motivos das saídas, intervalos com nome) ficam na tela, no Excel e no PDF.
 function buildWhatsappText(reports) {
   return reports.map(rep => {
-    const lines = [`*${reportTitle(rep.user)}*`, `_${formatMonthLabel(rep.monthStr)}_`];
+    const lines = [`*${reportTitle(rep.user)}*`, `_${formatMonthLabel(rep.monthStr)}_`, ''];
     rep.days.forEach(d => {
       if (d.tipo === 'futuro' && !d.entrada) return;
-      let line;
+      let line = `*${d.dia}* - `;
       if (d.entrada) {
-        line = `${d.dia} - ${d.entrada} às ${d.saida || '—'}`;
-        // Feriado trabalhado sai como dia normal (a equipe funciona na maioria dos feriados)
-        const feriado = getFeriado(d.date);
-        const extras = [];
-        if (d.situacao === 'Domingo') extras.push('Domingo');
-        extras.push(...d.obs.filter(o => o !== feriado));
-        const motivosSaidas = d.intervalos.map(i => (i.motivo || '').trim()).filter(Boolean);
-        const extrasSemSaidas = extras.filter(e => !motivosSaidas.includes(e));
-        if (extrasSemSaidas.length) line += ` ( ${extrasSemSaidas.join(' / ')} )`;
-        // Cada saída pontual e o retorno logo abaixo do dia
-        d.intervalos.forEach(i => {
-          line += `\n   ↳ saída ${i.de} · ${i.ate ? 'retorno ' + i.ate : 'sem retorno'}${i.motivo ? ' (' + i.motivo + ')' : ''}`;
-        });
-      } else if (d.tipo === 'domingo' || d.tipo === 'feriado') {
-        line = `${d.dia} - *${d.situacao}*${d.obs.length ? ' (' + d.obs.join(' / ') + ')' : ''}`;
-      } else if (d.tipo === 'justificativa') {
-        line = `${d.dia} - *${d.situacao}*`;
+        line += `${d.entrada} às ${d.saida || '⚠️ sem saída'}`;
+        // Saídas e retornos resumidos na mesma linha: "saída 12:00-13:00"
+        if (d.intervalos.length) {
+          const periodos = d.intervalos.map(i => i.ate ? `${i.de}-${i.ate}` : `${i.de} (sem retorno)`);
+          line += ` · ${periodos.length > 1 ? 'saídas' : 'saída'} ${periodos.join(', ')}`;
+        }
+        // Só a observação do dia (ex: "confra / Meta"); feriado trabalhado sai como dia normal
+        const obsDia = d.obs.filter(o => o !== getFeriado(d.date) && o !== 'sem Saída Final' &&
+          !d.intervalos.some(i => (i.motivo || '').trim() === o));
+        if (obsDia.length) line += ` · ${obsDia.join(' / ')}`;
+      } else if (d.tipo === 'feriado') {
+        line += `Feriado${d.obs.length ? ' (' + d.obs[0] + ')' : ''}`;
       } else {
-        line = `${d.dia} - *Sem registro*`;
+        line += d.situacao || 'Sem registro';
       }
       lines.push(line);
     });
     const t = rep.totals;
-    lines.push('', `Total: ${formatMinutesToHours(t.minutos)} em ${t.diasTrabalhados} dia(s) · Saldo ${t.saldo >= 0 ? '+' : ''}${formatMinutesToHours(t.saldo)}`);
+    lines.push('', `*Total:* ${formatMinutesToHours(t.minutos)} em ${t.diasTrabalhados} ${t.diasTrabalhados === 1 ? 'dia' : 'dias'} · Saldo ${t.saldo >= 0 ? '+' : ''}${formatMinutesToHours(t.saldo)}`);
     return lines.join('\n');
   }).join('\n\n');
 }
